@@ -1,0 +1,44 @@
+--- toaplan_state_hps.sv
++++ toaplan_state_hps.sv
+@@ -1,9 +1,9 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_state_hps.sv lines 1-82, TheJesusFish, GPL-3.0-or-later.
+ // Modified: the board halt (t2_halt) in place of the session, the stream and the file's checks and failures carried
+ // through, and an answer for every request: busy, cancelled, each refusal and failure (H1); see
+-// patches/toaplan_state_hps_h1.patch.
++// patches/toaplan_state_hps_h1.patch. The file's debug read-back passed through (H2); see patches/toaplan_state_hps_h2.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+-module toaplan_state_hps (
++module toaplan_state_hps #(parameter integer READBACK = 0) (
+     input  logic clk, rst, media_ready, inhibit,
+     input  logic [10:0] keys,
+     input  logic [31:0] buttons,
+@@ -37,7 +37,10 @@
+     output logic [28:0] mem_addr,
+     output logic [63:0] mem_data,
+     input  logic mem_ready, mem_response,
+-    input  logic [63:0] mem_result
++    input  logic [63:0] mem_result,
++    // H2: the file's pass 3 compare (READBACK 1, debug build)
++    output logic rb_check,
++    output logic [63:0] rb_slot
+ );
+     wire command_valid, command_load, command_busy, file_busy, file_done, rejected, file_load, file_failed, fail_live;
+     wire [1:0] command_slot;
+@@ -93,7 +96,7 @@
+         end
+     end
+ 
+-    toaplan_state_file slots (
++    toaplan_state_file #(.READBACK(READBACK)) slots (
+         .clk(clk),.reset(rst || halt_abort),.command(launch),.save(!request_load),.slot(request_slot),.game_id(game_id),
+         .payload_words(stream_words),.busy(file_busy),.hold_request(halt_req),.load_active(file_load),
+         .held(halt_ready),.done(file_done),.rejected(rejected),.state_index(stream_index),
+@@ -102,6 +105,7 @@
+         .mem_request(mem_request),.mem_write(mem_write),.mem_addr(mem_addr),.mem_data(mem_data),
+         .mem_ready(mem_ready),.mem_response(mem_response),.mem_result(mem_result),
+         .chk_valid(chk_valid),.chk_index(chk_index),.chk_word(chk_word),.chk_refuse(chk_refuse),.chk_code(chk_code),
+-        .reject_code(reject_code),.stream_fault(stream_fault),.failed(file_failed),.fail_live(fail_live)
++        .reject_code(reject_code),.stream_fault(stream_fault),.failed(file_failed),.fail_live(fail_live),
++        .rb_check(rb_check),.rb_slot(rb_slot)
+     );
+ endmodule

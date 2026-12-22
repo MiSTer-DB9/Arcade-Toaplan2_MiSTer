@@ -1,0 +1,20 @@
+diff --git a/rtl/board/tv/toaplan_main_bus.sv b/rtl/board/tv/toaplan_main_bus.sv
+index 2da16f2..bb46ca3 100644
+--- a/rtl/board/tv/toaplan_main_bus.sv
++++ b/rtl/board/tv/toaplan_main_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_main_bus.sv lines 1-196, TheJesusFish, GPL-3.0-or-later.
+-// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch); the recorder's probe exports, upstream's probe plus the phases (B11; patches/toaplan_main_bus_b11.patch); a responder's data taken again while DTACK is asserted, for a read that follows the RAM up to the CPU's capture without moving DTACK (B12; patches/toaplan_main_bus_b12.patch).
++// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch); the recorder's probe exports, upstream's probe plus the phases (B11; patches/toaplan_main_bus_b11.patch); a responder's data taken again while DTACK is asserted, for a read that follows the RAM up to the CPU's capture without moving DTACK (B12; patches/toaplan_main_bus_b12.patch); program-ROM reads over the board's ROM range from t2_board_pkg::prog_rom (B13; patches/toaplan_main_bus_b13.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // One outstanding transfer. Both responders must share the synchronous reset.
+ module toaplan_main_bus (
+@@ -104,7 +104,7 @@ module toaplan_main_bus (
+     wire [23:0] gp_at = t2_board_pkg::gp_base(board_id);
+     wire cpu_gp = t2_board_pkg::known(board_id) && cpu_addr[23:4]==gp_at[23:4];
+     // program-ROM reads go to t2_prog_fetch, not to a responder
+-    wire cpu_rom = rw_n && cpu_addr[23:19]==5'd0;
++    wire cpu_rom = rw_n && t2_board_pkg::prog_rom(board_id, cpu_addr[23:18]);    // B13: the board's ROM range
+ 
+     // ROM read DTACK: at ROM_ACK_AT unless the fetch unit holds the cycle, then at its word
+     logic [1:0] rom_cnt;

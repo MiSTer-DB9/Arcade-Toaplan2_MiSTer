@@ -1,0 +1,19 @@
+diff --git a/rtl/platform/toaplan_sdram.sv b/rtl/platform/toaplan_sdram.sv
+index 494ea57..21a5543 100644
+--- a/rtl/platform/toaplan_sdram.sv
++++ b/rtl/platform/toaplan_sdram.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_sdram.sv lines 1-124, TheJesusFish, GPL-3.0-or-later.
+-// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9); the refresh frame-locked by frame_sync (P10).
++// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9); the refresh frame-locked by frame_sync (P10); ikautil's W7 lookahead registers on (P11).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_sdram #(
+     parameter int INIT_PAUSE=20000,
+@@ -117,6 +117,7 @@ module toaplan_sdram #(
+     // physical clock. Five ROM clients occupy two mirror pairs on chip zero.
+     ikautil_sdram #(
+         .FREQ(95),.BL0(4),.BL1(4),.DQM_SHARED(1),.RFSHCNT(1),.INIT_PAUSE(INIT_PAUSE),.CAP_DELAY(CAP_DELAY),
++        .W7_LA(1),                          // P11: the issue stage from t2_sdram_la's exact lookahead registers
+         .SLOT0_DW(S0_DW),.SLOT1_DW(16),.SLOT4_DW(64),.SLOT5_DW(64),.SLOT6_DW(64),
+         .SLOT0_SA(23'd0),.SLOT1_SA(OKI_BASE[22:0]),.SLOT4_SA(GP0_BASE[22:0]),.SLOT5_SA(GP1_BASE[22:0]),.SLOT6_SA(GP0_BASE[22:0]),
+         .SLOT2_EN(0),.SLOT3_EN(0),.SLOT6_EN(1),.SLOT7_EN(0),

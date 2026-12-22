@@ -1,0 +1,20 @@
+diff --git a/rtl/platform/score/tv/toaplan_score_layout.sv b/rtl/platform/score/tv/toaplan_score_layout.sv
+index b251ba30bd73f171cb94331831a8e429f8f1445b..42540939ac8de0b99e30937bc4db9833947174f0 100644
+--- a/rtl/platform/score/tv/toaplan_score_layout.sv
++++ b/rtl/platform/score/tv/toaplan_score_layout.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_score_layout.sv lines 1-92, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: the work-RAM limit keyed to this core's board ids, 64 KB on boards 0 and 1, else 16 KB (HK; patches/toaplan_score_layout_hk.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Version, range count, board, reserved, 32-bit set/media ID, then six bytes
+ // per range: work-RAM offset, length, first/last initialization sentinels.
+@@ -26,7 +26,7 @@ module toaplan_score_layout (
+     logic [3:0][15:0] offsets;
+     logic [3:0][8:0] lengths;
+     logic [3:0][7:0] firsts,lasts;
+-    wire [16:0] limit = board_id==3'd0 ? 17'h10000 : 17'h04000;
++    wire [16:0] limit = board_id==3'd0 || board_id==3'd1 ? 17'h10000 : 17'h04000;    // HK: TP-024 and TP-033 64 KB, else 16 KB
+     wire [16:0] limit_next = {1'b0,offset}+{1'b0,length};
+     wire [16:0] final_byte = limit_next-17'd1;
+     wire [16:0] bytes_next = {8'd0,score_bytes}+{1'b0,length};

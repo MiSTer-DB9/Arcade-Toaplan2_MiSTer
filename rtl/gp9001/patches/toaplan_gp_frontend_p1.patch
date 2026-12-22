@@ -1,0 +1,58 @@
+--- a/rtl/gp9001/tv/toaplan_gp_frontend.sv
++++ b/rtl/gp9001/tv/toaplan_gp_frontend.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_gp_frontend.sv lines 1-135, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: one GP9001 and this core's board decode (P1); see patches/toaplan_gp_frontend_p1.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // A load-time board ID stays stable from reset release until the next reset.
+ // This owns GP address routing, not CPU bus timing or video interrupt timing.
+@@ -7,7 +7,7 @@
+     parameter bit STATE_SERVICE=1'b0
+ ) (
+     input  logic                clk, rst,
+-    input  toaplan_profiles::board_t board_id,
++    input  t2_board_pkg::board_t board_id,
+     input  logic                quiesce,
+     input  logic                req_valid, req_write,
+     output logic                req_ready,
+@@ -40,7 +40,7 @@
+     output logic [63:0]         capture_word,
+     output logic [11:0]         state_word_count
+ );
+-    import toaplan_profiles::*;
++    import t2_board_pkg::*;
+     wire [1:0] selected;
+     wire [1:0] gp_req_ready, gp_rsp_valid, gp_rsp_fault;
+     wire [1:0][15:0] gp_rsp_data;
+@@ -54,9 +54,12 @@
+     wire [15:0] state_data;
+     wire [1:0][15:0] gp_vram_q;
+ 
+-    assign gp_present = {dual_gp(board_id), supported(board_id)};
+-    assign selected[0] = gp_present[0] && req_addr[23:4]==20'h30000 && req_addr[3:0]<4'he;
+-    assign selected[1] = gp_present[1] && req_addr[23:4]==20'h50000 && req_addr[3:0]<4'he;
++    // P1: one GP9001, at this board's base (t2_board_pkg::gp_base); no second chip.
++    logic [23:0] gp_base_addr;
++    assign gp_base_addr = gp_base(board_id);
++    assign gp_present = {1'b0, known(board_id)};
++    assign selected[0] = gp_present[0] && req_addr[23:4]==gp_base_addr[23:4] && req_addr[3:0]<4'he;
++    assign selected[1] = 1'b0;
+ 
+     // At most one CPU reply can be outstanding across both chips. Renderer
+     // reads are independent. Route unmapped requests to a held fault reply.
+@@ -95,8 +98,13 @@
+         assign {state_chip,state_vram_read,state_vram_write,state_reg_write,state_addr,state_reg_idx,state_data,state_flip}='0;
+     end endgenerate
+ 
++    // P1: chip 1 is not built; its outputs are constant 0.
++    assign {gp_req_ready[1], gp_rsp_valid[1], gp_rsp_fault[1], gp_rsp_data[1], gp_rsp_tag[1], gp_vram_q[1]} = '0;
++    assign {irq_ack[1], gp_pointer[1], gp_selector[1], gp_registers[1], gp_flip[1], gp_written[1]} = '0;
++    assign {tile_valid[1], tile_pair[1], object_valid[1], object_entry[1]} = '0;
++
+     genvar g;
+-    generate for (g=0; g<2; g=g+1) begin : gp
++    generate for (g=0; g<1; g=g+1) begin : gp
+         wire ram_read, ram_write;
+         wire [12:0] ram_addr;
+         wire [15:0] ram_wdata;

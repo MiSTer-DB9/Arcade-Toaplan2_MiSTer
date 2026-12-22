@@ -1,0 +1,232 @@
+diff --git a/rtl/board/tv/toaplan_main_bus.sv b/rtl/board/tv/toaplan_main_bus.sv
+index 92ea72e..96ccc06 100644
+--- a/rtl/board/tv/toaplan_main_bus.sv
++++ b/rtl/board/tv/toaplan_main_bus.sv
+@@ -1,14 +1,12 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_main_bus.sv lines 1-196, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8); see patches/toaplan_main_bus_b.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // One outstanding transfer. Both responders must share the synchronous reset.
+-module toaplan_main_bus #(
+-    parameter bit BATSUGUN_SERVICE = 1'b0,
+-    parameter bit STATE_SERVICE = 1'b0
+-) (
++module toaplan_main_bus (
+     input  logic        clk, rst, pause_request,
+     output logic        paused,
+-    input  toaplan_profiles::board_t board_id, // stable between resets
++    input  t2_board_pkg::board_t board_id, // stable between resets
++    input  logic        phi1_en, phi2_en,      // the CPU's phases from t2_clocken
+     input  logic [2:0]  ipl_n,
+     output logic        iack,
+     output logic        peripheral_reset,
+@@ -30,6 +28,13 @@ module toaplan_main_bus #(
+     output logic        mem_rsp_ready,
+     input  logic [15:0] mem_rsp_data,
+ 
++    // fx68k's bus: to t2_prog_fetch and to the board-timed selects; the program word back
++    output logic        cpu_bus_start, cpu_addr_valid, cpu_bus_write, cpu_rw_n, cpu_as_n, cpu_uds_n, cpu_lds_n,
++    output logic [23:1] cpu_eab,
++    output logic [15:0] cpu_wdata,
++    input  logic        rom_ready, rom_hold,
++    input  logic [15:0] rom_data,
++
+     input  logic        state_start, state_resume,
+     output logic        state_held, state_busy, state_fault,
+     input  logic [3:0]  state_index,
+@@ -38,41 +43,20 @@ module toaplan_main_bus #(
+     output logic        capture_valid, restore_ready,
+     output logic [63:0] capture_word
+ );
+-    logic [6:0] fraction;
+-    logic phase, phi1, phi2;
+-    // Twice the CPU clock in enables.
+-    wire [7:0] fraction_next = {1'b0, fraction} + toaplan_profiles::cpu_phase_step(board_id);
+-    wire nominal_phase = fraction_next>=8'd81;
+-    wire phase_enable;
++    localparam logic [1:0] ROM_ACK_AT = 2'd2;  // clocks after the cycle starts that a ROM read's DTACK may assert
++    logic phi1, phi2;
+     wire hold_phases;
+-    always_ff @(posedge clk) begin
+-        if (rst) begin
+-            fraction <= 7'd0;
+-            phase <= 1'b0;
+-            phi1 <= 1'b0;
+-            phi2 <= 1'b0;
+-        end else begin
+-            phi1 <= 1'b0;
+-            phi2 <= 1'b0;
+-            if (!hold_phases) begin
+-                fraction <= nominal_phase ? 7'(fraction_next - 8'd81) : fraction_next[6:0];
+-                if (phase_enable) begin
+-                    phi1 <= !phase;
+-                    phi2 <= phase;
+-                    phase <= !phase;
+-                end
+-            end
+-        end
+-    end
++    assign phi1 = phi1_en && !hold_phases;
++    assign phi2 = phi2_en && !hold_phases;
+ 
+-    wire as_n, uds_n, lds_n, rw_n, s4_repeat;
++    wire as_n, uds_n, lds_n, rw_n;
+     wire [2:0] fc;
+     wire [23:1] cpu_addr;
+     wire [15:0] cpu_dout;
+     logic [15:0] cpu_din;
+     wire cpu_reset_n;
+     assign peripheral_reset = rst || !cpu_reset_n;
+-    wire state_nmi, state_owns_bus, state_irq_entry, state_stop_wait, state_dtack_n, state_vpa_n;
++    wire state_nmi, state_owns_bus, state_stop_wait, state_dtack_n, state_vpa_n;
+     assign state_busy = state_nmi || state_owns_bus;
+     wire [15:0] state_bus_data;
+     wire [2:0] state_irq_mask;
+@@ -89,71 +73,62 @@ module toaplan_main_bus #(
+     wire data_cycle = !state_owns_bus && !as_n && !(uds_n && lds_n);
+     wire cpu_active = data_cycle && !iack;
+ 
+-    typedef enum logic [1:0] {IDLE, SEND, RECEIVE, ACK} state_t;
++    typedef enum logic [2:0] {IDLE, SEND, RECEIVE, ACK, ROM} state_t;
+     state_t state;
+     // An asserted AS can span two data strobes on an RMW. Wait for AS itself
+     // and any already queued CPU phase, not just an empty responder.
+     assign hold_phases = state_held || (pause_request && !state_owns_bus && !state_nmi &&
+-        (paused || (state==IDLE && as_n && !phi1 && !phi2 && cpu_reset_n)));
++        (paused || (state==IDLE && as_n && !phi1_en && !phi2_en && cpu_reset_n)));
+     always_ff @(posedge clk) paused <= !rst && hold_phases;
+     logic gp_selected;
+-    logic batsugun_service;
+-    // The loader changes board_id only while the game is held in reset.
+-    always_ff @(posedge clk)
+-        batsugun_service <= BATSUGUN_SERVICE && board_id==toaplan_profiles::BATSUGUN;
+-    // The work-RAM page cannot be an interrupt acknowledge.
+-    wire early_work = batsugun_service && !rst && state==IDLE && data_cycle &&
+-                      !rw_n && cpu_addr[23:16]==8'h10;
+     logic held_write;
+     logic [23:0] held_addr;
+     logic [15:0] held_data;
+     logic [1:0] held_lanes;
+-    // A blocked early request continues in SEND from the held descriptor.
+-    assign req_write = early_work ? !rw_n : held_write;
+-    assign req_addr = early_work ? {cpu_addr,1'b0} : held_addr;
+-    assign req_data = early_work ? cpu_dout : held_data;
+-    assign req_lanes = early_work ? {!uds_n,!lds_n} : held_lanes;
+-    wire cpu_gp = cpu_addr[23:4]==20'h30000 ||
+-                  (board_id!=toaplan_profiles::FIXEIGHT && cpu_addr[23:4]==20'h50000);
+-    // The committed write can acknowledge on its reply edge; reads stay registered.
+-    wire fast_work_reply = batsugun_service && state==RECEIVE && !gp_selected &&
+-                           req_write && req_addr[23:16]==8'h10 && mem_rsp_valid;
++    assign req_write = held_write;
++    assign req_addr = held_addr;
++    assign req_data = held_data;
++    assign req_lanes = held_lanes;
++    wire [23:0] gp_at = t2_board_pkg::gp_base(board_id);
++    wire cpu_gp = t2_board_pkg::known(board_id) && cpu_addr[23:4]==gp_at[23:4];
++    // program-ROM reads go to t2_prog_fetch, not to a responder
++    wire cpu_rom = rw_n && cpu_addr[23:19]==5'd0;
++
++    // ROM read DTACK: at ROM_ACK_AT unless the fetch unit holds the cycle, then at its word
++    logic [1:0] rom_cnt;
++    logic rom_ack;
++    always_ff @(posedge clk) begin
++        if (rst || state!=ROM) begin
++            rom_cnt <= 2'd0;
++            rom_ack <= 1'b0;
++        end else begin
++            if (rom_cnt != ROM_ACK_AT) rom_cnt <= rom_cnt + 2'd1;
++            if ((rom_cnt == ROM_ACK_AT && !rom_hold) || rom_ready) rom_ack <= 1'b1;
++        end
++    end
++
++    // GP9001 cycles: N whole CPU clocks of wait, so no DTACK before 2N+1 phases after AS
++    logic [3:0] as_ph;
++    always_ff @(posedge clk) begin
++        if (rst || as_n) as_ph <= 4'd0;
++        else if ((phi1 || phi2) && as_ph != 4'hF) as_ph <= as_ph + 4'd1;
++    end
++    wire [1:0] gp_n = t2_board_pkg::gp_ack_wait(board_id);
++    wire gp_ok = !cpu_gp || gp_n == 2'd0 || as_ph >= {1'b0, gp_n, 1'b0} + 4'd1;
++
+     // A read-modify-write can hold AS across the gap between data strobes.
+-    wire dtack_n = rst || !cpu_active || !(state==ACK || fast_work_reply);
++    // Reads acknowledge with their data; writes from AS, as the board's DTACK gather does, for any selected address.
++    wire read_ack = cpu_active && (state==ACK || (state==ROM && rom_ack));
++    wire write_ack = !state_owns_bus && !as_n && !rw_n && !iack && !cpu_addr[23];
++    wire dtack_n = rst || !((read_ack || write_ack) && gp_ok);
+     assign iack = !rst && !state_owns_bus && !as_n && fc==3'b111 && cpu_addr[23:4]==20'hfffff;
+     assign gp_req_valid = !rst && state==SEND && gp_selected;
+-    assign mem_req_valid = early_work || (!rst && state==SEND && !gp_selected);
++    assign mem_req_valid = !rst && state==SEND && !gp_selected;
+     assign gp_rsp_ready = !rst && state==RECEIVE && gp_selected;
+     assign mem_rsp_ready = !rst && state==RECEIVE && !gp_selected;
+ 
+-    generate if (BATSUGUN_SERVICE) begin : rom_service
+-        logic nominal_emitted;
+-        always_ff @(posedge clk) nominal_emitted <= !rst && !hold_phases && nominal_phase;
+-        // A repeated S4 spends one CPU cycle only when issued by the nominal divider.
+-        wire rom_wait = nominal_emitted && phi1 && s4_repeat && state!=IDLE &&
+-                        !iack && !req_write && req_addr[23:19]==0;
+-        toaplan_wait_recovery recovery (
+-            .clk(clk),.rst(rst),.enable(batsugun_service),.nominal(nominal_phase || hold_phases || state_owns_bus),
+-            .rom_wait(rom_wait),.bus_ready(!cpu_active || !dtack_n),.advance(phase_enable)
+-        );
+-    end else begin : fixed_service
+-        assign phase_enable = nominal_phase;
+-    end endgenerate
+-
+-    generate if (STATE_SERVICE) begin : cpu_state
+-        toaplan_fx68k_state snapshot (
+-            .clk(clk),.rst(rst),.start(state_start && cpu_reset_n),.resume(state_resume),
+-            .private_entry(state_irq_entry),.game_idle(state==IDLE && as_n),
+-            .nmi(state_nmi),.owns_bus(state_owns_bus),.held(state_held),.fault(state_fault),
+-            .as_n(as_n),.uds_n(uds_n),.lds_n(lds_n),.rw_n(rw_n),.fc(fc),.addr({cpu_addr,1'b0}),.cpu_data(cpu_dout),
+-            .dtack_n(state_dtack_n),.vpa_n(state_vpa_n),.bus_data(state_bus_data),.word_index(state_index),
+-            .capture_request(capture_request),.restore_valid(restore_valid),.restore_word(restore_word),
+-            .capture_valid(capture_valid),.restore_ready(restore_ready),.capture_word(capture_word)
+-        );
+-    end else begin : no_cpu_state
+-        assign {state_nmi,state_owns_bus,state_held,state_fault,capture_valid,restore_ready,capture_word} = '0;
+-        assign {state_dtack_n,state_vpa_n,state_bus_data} = '0;
+-    end endgenerate
++    assign {state_nmi,state_owns_bus,state_held,state_fault,capture_valid,restore_ready,capture_word} = '0;
++    assign {state_dtack_n,state_vpa_n,state_bus_data,state_stop_wait,state_irq_mask} = '0;
+ 
+     always_ff @(posedge clk) begin
+         if (rst) begin
+@@ -172,7 +147,7 @@ module toaplan_main_bus #(
+                     held_write <= !rw_n;
+                     held_data <= cpu_dout;
+                     held_lanes <= {!uds_n, !lds_n};
+-                    state <= early_work && mem_req_ready ? RECEIVE : SEND;
++                    state <= cpu_rom ? ROM : SEND;
+                 end
+                 SEND: if (gp_selected ? gp_req_ready : mem_req_ready) state <= RECEIVE;
+                 RECEIVE: if (gp_selected ? gp_rsp_valid : mem_rsp_valid) begin
+@@ -180,19 +155,23 @@ module toaplan_main_bus #(
+                     state <= ACK;
+                 end
+                 ACK: if (!cpu_active) state <= IDLE;
++                ROM: if (!cpu_active) state <= IDLE;
+                 default: state <= IDLE;
+             endcase
+         end
+     end
+ 
++    assign {cpu_rw_n, cpu_as_n, cpu_uds_n, cpu_lds_n} = {rw_n, as_n, uds_n, lds_n};
++    assign cpu_eab = cpu_addr;
++    assign cpu_wdata = cpu_dout;
+     fx68k u_cpu (
+-        .s4_repeat(s4_repeat),.state_irq_entry(state_irq_entry),.state_stop_wait(state_stop_wait),.state_irq_mask(state_irq_mask),
+         .clk(clk), .HALTn(1'b1), .extReset(rst), .pwrUp(rst), .enPhi1(phi1), .enPhi2(phi2),
+         .eRWn(rw_n), .ASn(as_n), .LDSn(lds_n), .UDSn(uds_n), .E(), .VMAn(),
+         .FC0(fc[0]), .FC1(fc[1]), .FC2(fc[2]), .BGn(), .oRESETn(cpu_reset_n), .oHALTEDn(),
+         .DTACKn(state_owns_bus ? state_dtack_n : dtack_n), .VPAn(state_owns_bus ? state_vpa_n : !iack),
+         .BERRn(1'b1), .BRn(1'b1), .BGACKn(1'b1),
+         .IPL0n(cpu_ipl_n[0]), .IPL1n(cpu_ipl_n[1]), .IPL2n(cpu_ipl_n[2]),
+-        .iEdb(state_owns_bus ? state_bus_data : cpu_din), .oEdb(cpu_dout), .eab(cpu_addr)
++        .iEdb(state_owns_bus ? state_bus_data : (state==ROM) ? rom_data : cpu_din), .oEdb(cpu_dout), .eab(cpu_addr),
++        .bus_start(cpu_bus_start), .addr_valid(cpu_addr_valid), .bus_write(cpu_bus_write)
+     );
+ endmodule

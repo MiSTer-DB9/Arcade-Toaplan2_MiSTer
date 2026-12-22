@@ -1,0 +1,130 @@
+diff --git a/rtl/modules/T80/T80.vhd b/rtl/modules/T80/T80.vhd
+index 217d4c3..535ce93 100644
+--- a/rtl/modules/T80/T80.vhd
++++ b/rtl/modules/T80/T80.vhd
+@@ -1,5 +1,5 @@
+ -- From MiSTer-devel/NeoGeo_MiSTer 90a8350 rtl/cpu/T80/T80.vhd lines 1-1346, Daniel Wallner, MikeJ, TobiFlex, Sorgelig, BSD-style licence (the notice below).
+--- Modified: the HD64180 timing mode of Arcade-Toaplan1_MiSTer ba9ce36, off with Z180 = 0 (patch Z); see patches/T80_hd64180.patch.
++-- Modified: the HD64180 timing mode of Arcade-Toaplan1_MiSTer ba9ce36 (patch Z) and OTIM (patch Z2), both off with Z180 = 0; see patches/.
+ --------------------------------------------------------------------------------
+ -- ****
+ -- T80(c) core. Attempt to finish all undocumented features and provide
+@@ -282,6 +282,7 @@ architecture rtl of T80 is
+ 	signal ExWH_T               : std_logic;                    -- EX (SP),HL: HL write state
+ 	signal ExDH_T2              : std_logic;                    -- EX DE,HL: DE write state
+ 	signal Z_IOX                : std_logic;                    -- I/O address off chip (not 0000-007F): one wait
++	signal Z_OTIM               : std_logic;                    -- OTIM (Z2) under way
+ 
+ begin
+ 
+@@ -411,6 +412,8 @@ begin
+ 		else '0';
+ 	MCycles_x <= MCycles_d when Z_M1T3 = '1' else MCycles;
+ 	Z_IntBlk <= Z180 and (SetDI or SetEI or (Special_LD(2) and not Special_LD(1)));
++	-- OTIM (Z2): ED 83 at Z180 = 1, from its second fetch's T3 to its end
++	Z_OTIM <= '1' when Z180 = '1' and ISet = "10" and IR = x"83" else '0';
+ 	ExWH_T <= '1' when ExchangeWH = '1' and ((Z180 = '0' and TState = 4) or (Z180 = '1' and TState = 3)) else '0';
+ 	ExDH_T2 <= '1' when ExchangeDH = '1' and ((Z180 = '0' and TState = 4) or (Z180 = '1' and TState = 1 and MCycle = "001")) else '0';
+ 
+@@ -638,6 +641,8 @@ begin
+ 								else
+ 									A <= RegBusC;
+ 									if RegBusC(15 downto 7) /= "000000000" then Z_IOX <= '1'; else Z_IOX <= '0'; end if;
++									-- OTIM (Z2): 00 on A8-A15
++									if Z_OTIM = '1' then A(15 downto 8) <= "00000000"; Z_IOX <= RegBusC(7); end if;
+ 									if SetWZ = "01" then
+ 										WZ <= RegBusC + "1";
+ 									end if;
+@@ -735,6 +740,12 @@ begin
+ 						ioq := (ioq and "000000111") xor ('0'&BusA);
+ 						F(Flag_P) <= not (ioq(0) xor ioq(1) xor ioq(2) xor ioq(3) xor ioq(4) xor ioq(5) xor ioq(6) xor ioq(7));
+ 					end if;
++					-- OTIM (Z2): N the written byte's bit 7, P/V the parity of B - 1 (U94 table A-14)
++					if TState = 2 and Really_Wait = '0' and Z_OTIM = '1' and MCycle = "011" then
++						F(Flag_N) <= DI_Reg(7);
++						F(Flag_P) <= not (RegBusA(8) xor RegBusA(9) xor RegBusA(10) xor RegBusA(11) xor
++							RegBusA(12) xor RegBusA(13) xor RegBusA(14) xor RegBusA(15));
++					end if;
+ 
+ 					if TState = 2 and Really_Wait = '0' then
+ 						if ISet = "01" and MCycle = "111" then
+@@ -1058,7 +1069,7 @@ begin
+ 			signed(RegBusA) + 1;
+ 
+ 	process (Save_ALU_r, Auto_Wait_t1, ALU_OP_r, Read_To_Reg_r, I_MULU, T_Res,
+-			ExchangeDH, ExchangeWH, IncDec_16, MCycle, TState, Really_Wait, LDHLSP, ExWH_T, ExDH_T2)
++			ExchangeDH, ExchangeWH, IncDec_16, MCycle, TState, Really_Wait, LDHLSP, ExWH_T, ExDH_T2, Z_OTIM)
+ 	begin
+ 		RegWEH <= '0';
+ 		RegWEL <= '0';
+@@ -1094,6 +1105,10 @@ begin
+ 				RegWEL <= '1';
+ 			when others =>
+ 			end case;
++			-- OTIM (Z2): C + 1 alone, no carry into B
++			if Z_OTIM = '1' and IncDec_16(1 downto 0) = "00" then
++				RegWEH <= '0';
++			end if;
+ 		end if;
+ 	end process;
+ 
+diff --git a/rtl/modules/T80/T80_MCode.vhd b/rtl/modules/T80/T80_MCode.vhd
+index 15b0144..3a9ba3d 100644
+--- a/rtl/modules/T80/T80_MCode.vhd
++++ b/rtl/modules/T80/T80_MCode.vhd
+@@ -1,5 +1,5 @@
+ -- From MiSTer-devel/NeoGeo_MiSTer 90a8350 rtl/cpu/T80/T80_MCode.vhd lines 1-2289, Daniel Wallner, MikeJ, TobiFlex, Sorgelig, BSD-style licence (the notice below).
+--- Modified: the HD64180 timing mode of Arcade-Toaplan1_MiSTer ba9ce36, off with Z180 = 0 (patch Z); see patches/T80_hd64180.patch.
++-- Modified: the HD64180 timing mode of Arcade-Toaplan1_MiSTer ba9ce36 (patch Z) and OTIM (patch Z2), both off with Z180 = 0; see patches/.
+ --------------------------------------------------------------------------------
+ -- ****
+ -- T80(c) core. Attempt to finish all undocumented features and provide
+@@ -1786,7 +1786,7 @@ begin
+ 				|"00111000"|"00111001"|"00111010"|"00111011"|"00111100"|"00111101"|"00111110"|"00111111"
+ 
+ 
+-				|"10000000"|"10000001"|"10000010"|"10000011"|"10000100"|"10000101"|"10000110"|"10000111"
++				|"10000000"|"10000001"|"10000010"           |"10000100"|"10000101"|"10000110"|"10000111"
+ 				|"10001000"|"10001001"|"10001010"|"10001011"|"10001100"|"10001101"|"10001110"|"10001111"
+ 				|"10010000"|"10010001"|"10010010"|"10010011"|"10010100"|"10010101"|"10010110"|"10010111"
+ 				|"10011000"|"10011001"|"10011010"|"10011011"|"10011100"|"10011101"|"10011110"|"10011111"
+@@ -2214,6 +2214,29 @@ begin
+ 					TStates <= "101";
+ 				when others => null;
+ 				end case;
++			when "10000011" =>
++				-- OTIM, HD64180 (Z2): (HL) to I/O 00:C, HL + 1, C + 1, B - 1 (U94 22.1, table A-14); a NOP at Z180 = 0
++				if Z180 = '1' then
++				MCycles <= "011";
++				case to_integer(unsigned(MCycle)) is
++				when 1 =>
++					Set_Addr_To <= aXY;
++					Set_BusB_To <= "1010";
++					Set_BusA_To <= "0000";
++					Read_To_Reg <= '1';
++					Save_ALU <= '1';
++					ALU_Op <= "0010";
++				when 2 =>
++					Set_BusB_To <= "0110";
++					Set_Addr_To <= aBC;
++					IncDec_16 <= "0110";
++				when 3 =>
++					IncDec_16 <= "0100";
++					IORQ <= '1';
++					Write <= '1';
++				when others => null;
++				end case;
++				end if;
+ 			when "11000001"|"11001001"|"11010001"|"11011001" =>
+ 				 --R800 MULUB
+ 				if R800_mode = '1' then
+@@ -2404,6 +2427,9 @@ begin
+ 					elsif MCycle = "010" then
+ 						TStates <= "111";
+ 					end if;
++				elsif IRB = "10000011" and (MCycle = "001" or MCycle = "011") then
++					-- OTIM 14 (Z2): fetch, fetch Ti, read, I/O write Ti
++					TStates <= "100";
+ 				elsif IR(7 downto 6) = "01" and IR(2 downto 0) = "001" and MCycle = "001" then
+ 					-- OUT (C),g
+ 					TStates <= "100";

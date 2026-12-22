@@ -1,0 +1,76 @@
+diff --git a.sv b.sv
+index b23351a..11be374 100644
+--- rtl/board/tv/toaplan_text.sv
++++ rtl/board/tv/toaplan_text.sv
+@@ -1,9 +1,10 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_text.sv lines 1-173, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: under parameter TP024, TP-024's decode, the line-select and line-scroll sizes (T12) and its raster (T4); see patches/.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // TP-026 RAM adapter for the independent Raizing text producer and scanout.
+ module toaplan_text #(
+-    parameter bit STATE_SERVICE=1'b0
++    parameter bit STATE_SERVICE=1'b0,
++    parameter bit TP024=1'b0
+ ) (
+     input  logic        clk, rst, pixel_ce,
+     input  logic [8:0]  x, y,
+@@ -38,7 +39,12 @@ module toaplan_text #(
+     wire port_access = private_owner ? state_access : cpu_access;
+     wire [23:0] port_addr = private_owner ? state_addr : cpu_addr;
+     wire [15:0] port_data = private_owner ? state_data : cpu_data;
++    // TP-024: map 0x400000, select 0x402000 and scroll 0x403000 (2K words each, 0x400000-0x403FFF all RAM), glyphs 0x500000.
++    localparam int SEL_AW = TP024 ? 11 : 8;
++    localparam int SCR_AW = TP024 ? 11 : 8;
+     function automatic logic [3:0] banks(input logic [23:0] addr);
++        if (TP024) return {addr[23:16]==8'h50, addr[23:12]==12'h403,
++                           addr[23:12]==12'h402, addr[23:13]==11'h200};
+         return {addr[23:16]==8'h60, addr[23:9]==15'h2818,
+                 addr[23:9]==15'h2810, addr[23:13]==11'h280};
+     endfunction
+@@ -63,7 +69,7 @@ module toaplan_text #(
+     wire [1:0] lanes = private_owner ? {2{state_write}} : cpu_write ? cpu_lanes : 2'b00;
+     always_ff @(posedge clk) begin
+         response <= rst ? 4'b0 : {gly_req,txt_req,scr_req,sel_req};
+-        if (bank_access[1] && port_addr[8:1]==0 && lanes[1]) forward_pose <= port_data[15];
++        if (bank_access[1] && port_addr[SEL_AW:1]==0 && lanes[1]) forward_pose <= port_data[15];
+     end
+ 
+     toaplan_text_ram #(.AW(12)) map (
+@@ -71,15 +77,15 @@ module toaplan_text #(
+         .cpu_data(port_data),.cpu_lanes(lanes),.cpu_q(cpu_q[0]),
+         .video_en(txt_req),.video_addr({1'b0,txt_addr[10:0]}),.video_q(txt_word)
+     );
+-    toaplan_text_ram #(.AW(8)) line_select (
+-        .clk(clk),.cpu_en(bank_access[1]),.cpu_addr(port_addr[8:1]),
++    toaplan_text_ram #(.AW(SEL_AW)) line_select (
++        .clk(clk),.cpu_en(bank_access[1]),.cpu_addr(port_addr[SEL_AW:1]),
+         .cpu_data(port_data),.cpu_lanes(lanes),.cpu_q(cpu_q[1]),
+-        .video_en(sel_req),.video_addr(sel_addr[7:0]),.video_q(sel_word)
++        .video_en(sel_req),.video_addr(SEL_AW'(sel_addr[7:0])),.video_q(sel_word)
+     );
+-    toaplan_text_ram #(.AW(8)) line_scroll (
+-        .clk(clk),.cpu_en(bank_access[2]),.cpu_addr(port_addr[8:1]),
++    toaplan_text_ram #(.AW(SCR_AW)) line_scroll (
++        .clk(clk),.cpu_en(bank_access[2]),.cpu_addr(port_addr[SCR_AW:1]),
+         .cpu_data(port_data),.cpu_lanes(lanes),.cpu_q(cpu_q[2]),
+-        .video_en(scr_req),.video_addr(scr_addr[7:0]),.video_q(scr_word)
++        .video_en(scr_req),.video_addr(SCR_AW'(scr_addr[7:0])),.video_q(scr_word)
+     );
+     wire [12:0] glyph_addr = {gly_code,gly_row};
+     // Each glyph row uses the low byte of four 68K words.
+@@ -100,9 +106,12 @@ module toaplan_text #(
+         assign glyph_word[31-i*8-:8] = glyph_video[i][7:0];
+     end endgenerate
+ 
+-    wire [8:0] next_y = y==9'd261 ? 9'd0 : y+9'd1;
++    // TP-024: 263 lines; publish at the line's last x, 345.
++    localparam logic [8:0] LAST_Y = TP024 ? 9'd262 : 9'd261;
++    localparam logic [8:0] PUB_X  = TP024 ? 9'd345 : 9'd431;
++    wire [8:0] next_y = y==LAST_Y ? 9'd0 : y+9'd1;
+     wire start = !rst && pixel_ce && x==0 && next_y<9'd240;
+-    wire publish = !rst && pixel_ce && x==9'd431 && next_y<9'd240;
++    wire publish = !rst && pixel_ce && x==PUB_X && next_y<9'd240;
+     wire producer_ready, scanout_ready, producer_fault, scanout_fault;
+     wire pixel_valid, opaque, line_done;
+     wire [15:0] pixel_tag;

@@ -1,0 +1,799 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index a6f3a6f..acef720 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -35,7 +35,20 @@ module jt6295(
+     // Sound output
+     output signed [13:0]   sound,
+     output                 sample,  // 48 kHz for a 1.000 MHz cen
+-    output        [15:0]   late_start // starts whose phrase was not in when the status rose
++    output        [15:0]   late_start, // starts whose phrase was not in when the status rose
++    // state access: devices auto_ss_base_device_idx+1 to +11; the chip holds while state_freeze
++    input                  state_freeze,
++    output                 state_frozen,
++    output                 rom_request,
++    output                 resume_busy,
++    input                  auto_ss_rd,
++    input                  auto_ss_wr,
++    input         [31:0]   auto_ss_data_in,
++    input         [ 7:0]   auto_ss_device_idx,
++    input         [15:0]   auto_ss_state_idx,
++    input         [ 7:0]   auto_ss_base_device_idx,
++    output        [31:0]   auto_ss_data_out,
++    output                 auto_ss_ack
+ );
+ 
+ parameter INTERPOL=0; // 0 = no interpolator
+@@ -67,14 +80,36 @@ wire        pipe_en;
+ wire signed [11:0] pipe_snd;
+ wire        wr_last, wr_cmd;
+ wire [ 3:0] sheet_status;
++wire [31:0] state_timing, state_rom, state_ctrl, state_serial, state_adpcm, state_acc, state_status;
++wire        ack_timing, ack_rom, ack_ctrl, ack_serial, ack_adpcm, ack_acc, ack_status;
++wire        normal_freeze;
++reg         freeze_seen, resume_pending;
+ 
+ assign dout   = { 4'hf, STATUS_SHEET ? sheet_status : (busy | start) };
+-assign sample = SAMPLE==0 ? cen_48k : cen_eff;
++assign sample = !normal_freeze && (SAMPLE==0 ? cen_48k : cen_eff);
++
++// after state_freeze drops, the chip stays held until the ROM answers its held address
++assign normal_freeze = state_freeze || (resume_pending && !rom_ok);
++assign state_frozen  = state_freeze && freeze_seen;
++assign rom_request   = !rst && !state_freeze;
++assign resume_busy   = !state_freeze && resume_pending && !rom_ok;
++always @(posedge clk) begin
++    if( rst ) begin
++        freeze_seen    <= 1'b0;
++        resume_pending <= 1'b0;
++    end else begin
++        freeze_seen <= state_freeze;
++        if( state_freeze ) resume_pending <= 1'b1;
++        else if( rom_ok ) resume_pending <= 1'b0;
++    end
++end
++assign auto_ss_data_out = state_timing | state_rom | state_ctrl | state_serial | state_adpcm | state_acc | state_status;
++assign auto_ss_ack      = ack_timing | ack_rom | ack_ctrl | ack_serial | ack_adpcm | ack_acc | ack_status;
+ 
+ t2_oki_status u_status(
+     .clk                    ( clk           ),
+     .rst                    ( rst           ),
+-    .state_freeze           ( 1'b0          ),
++    .state_freeze           ( normal_freeze ),
+     .cen                    ( cen           ),
+     .cen_sr                 ( cen_sr        ),
+     .ss                     ( ss            ),
+@@ -86,14 +121,14 @@ t2_oki_status u_status(
+     .stop_ack               ( stop_ack      ),
+     .status                 ( sheet_status  ),
+     .n_late_start           ( late_start    ),
+-    .auto_ss_rd             ( 1'b0          ),
+-    .auto_ss_wr             ( 1'b0          ),
+-    .auto_ss_data_in        ( 32'd0         ),
+-    .auto_ss_device_idx     ( 8'd0          ),
+-    .auto_ss_state_idx      ( 16'd0         ),
+-    .auto_ss_base_device_idx( 8'd1          ),
+-    .auto_ss_data_out       (               ),
+-    .auto_ss_ack            (               )
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd11 ),
++    .auto_ss_data_out       ( state_status  ),
++    .auto_ss_ack            ( ack_status    )
+ );
+ 
+ jt6295_timing #(.RST_ALL(RST_ALL)) u_timing(
+@@ -105,7 +140,16 @@ jt6295_timing #(.RST_ALL(RST_ALL)) u_timing(
+     .cen_sr4    ( cen_sr4   ),
+     .cen_sr4b   ( cen_sr4b  ),
+     .cen_sr32   ( cen_sr32  ),
+-    .cen_48k    ( cen_48k   )
++    .cen_48k    ( cen_48k   ),
++    .state_freeze           ( normal_freeze ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd1 ),
++    .auto_ss_data_out       ( state_timing ),
++    .auto_ss_ack            ( ack_timing )
+ );
+ 
+ // ROM interface
+@@ -126,7 +170,16 @@ jt6295_rom #(.RST_ALL(RST_ALL)) u_rom(
+     // ROM interface
+     .rom_addr   ( rom_addr      ),
+     .rom_data   ( rom_data      ),
+-    .rom_ok     ( rom_ok        )
++    .rom_ok     ( rom_ok        ),
++    .state_freeze           ( normal_freeze ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd2 ),
++    .auto_ss_data_out       ( state_rom ),
++    .auto_ss_ack            ( ack_rom )
+ );
+ 
+ // CPU interface
+@@ -156,7 +209,16 @@ jt6295_ctrl #(.RST_ALL(RST_ALL), .TRX_RESTART(TRX_RESTART)) u_ctrl(
+     .stop_ack   ( stop_ack      ),
+     .zero       ( zero          ),
+     .wr_last    ( wr_last       ),
+-    .wr_cmd     ( wr_cmd        )
++    .wr_cmd     ( wr_cmd        ),
++    .state_freeze           ( normal_freeze ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd3 ),
++    .auto_ss_data_out       ( state_ctrl ),
++    .auto_ss_ack            ( ack_ctrl )
+ );
+ 
+ jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP), .TRX_RESTART(TRX_RESTART)) u_serial(
+@@ -180,7 +242,16 @@ jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP), .TRX_RESTART(TRX_RESTA
+     // serialized data
+     .pipe_en    ( pipe_en       ),
+     .pipe_att   ( pipe_att      ),
+-    .pipe_data  ( pipe_data     )
++    .pipe_data  ( pipe_data     ),
++    .state_freeze           ( normal_freeze ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd4 ),
++    .auto_ss_data_out       ( state_serial ),
++    .auto_ss_ack            ( ack_serial )
+ );
+ 
+ jt6295_adpcm u_adpcm(
+@@ -191,7 +262,16 @@ jt6295_adpcm u_adpcm(
+     .en         ( pipe_en       ),
+     .att        ( pipe_att      ),
+     .data       ( pipe_data     ),
+-    .sound      ( pipe_snd      )
++    .sound      ( pipe_snd      ),
++    .state_freeze           ( normal_freeze ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd6 ),
++    .auto_ss_data_out       ( state_adpcm ),
++    .auto_ss_ack            ( ack_adpcm )
+ );
+ 
+ jt6295_acc #(.INTERPOL(INTERPOL)) u_acc(
+@@ -202,7 +282,16 @@ jt6295_acc #(.INTERPOL(INTERPOL)) u_acc(
+     // serialized data
+     .sound_in   ( pipe_snd      ),
+     .sound_out  ( sound         ),
+-    .sample     ( cen_eff       )
++    .sample     ( cen_eff       ),
++    .state_freeze           ( normal_freeze ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd10 ),
++    .auto_ss_data_out       ( state_acc ),
++    .auto_ss_ack            ( ack_acc )
+ );
+ 
+ `ifdef SIMULATION
+diff --git a/rtl/modules/jt6295/hdl/jt6295_acc.v b/rtl/modules/jt6295/hdl/jt6295_acc.v
+index 1da1dfd..399b8b0 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_acc.v
++++ b/rtl/modules/jt6295/hdl/jt6295_acc.v
+@@ -28,8 +28,20 @@ module jt6295_acc(
+     input                cen4,
+     input  signed [11:0] sound_in,
+     output signed [13:0] sound_out,
+-    output               sample
++    output               sample,
++    // state access at device auto_ss_base_device_idx
++    input                state_freeze,
++    input                auto_ss_rd,
++    input                auto_ss_wr,
++    input         [31:0] auto_ss_data_in,
++    input         [ 7:0] auto_ss_device_idx,
++    input         [15:0] auto_ss_state_idx,
++    input         [ 7:0] auto_ss_base_device_idx,
++    output reg    [31:0] auto_ss_data_out,
++    output reg           auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
+ /* verilator lint_off WIDTH */
+ // Note that the interpolators remove aliasing much more
+ // aggressively than typical filters found on arcade PCBs
+@@ -43,7 +55,9 @@ reg signed [13:0] acc, sum;
+ always @(posedge clk, posedge rst) begin
+     if( rst ) begin
+         acc <= 14'd0;
+-    end else if(cen4) begin
++    end else if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) acc <= auto_ss_data_in[29:16];
++    end else if( cen4 && !state_freeze ) begin
+         acc <= cen ? sound_in : acc + sound_in;
+     end
+ end
+@@ -51,11 +65,27 @@ end
+ always @(posedge clk, posedge rst) begin
+     if( rst ) begin
+         sum <= 14'd0;
+-    end else if(cen) begin
++    end else if( state_write ) begin
++        if( auto_ss_state_idx == 16'd1 ) sum <= auto_ss_data_in[13:0];
++    end else if( cen && !state_freeze ) begin
+         sum <= acc;
+     end
+ end
+ 
++// state read (INTERPOL 0 only: the interpolator's registers have no state access)
++always @(*) begin
++    auto_ss_data_out = 32'd0;
++    auto_ss_ack      = 1'b0;
++    if( auto_ss_rd && device_match ) case( auto_ss_state_idx )
++        16'd0: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 2'd0, acc, 16'd0 }; end
++        16'd1: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 18'd0, sum }; end
++        default: ;
++    endcase
++end
++// synthesis translate_off
++initial if( INTERPOL != 0 ) $fatal(1, "jt6295_acc: state access supports INTERPOL 0 only");
++// synthesis translate_on
++
+ generate
+     if( INTERPOL) begin
+         // This module is in the JTFRAME repository https://github.com/jotego/jtframe
+diff --git a/rtl/modules/jt6295/hdl/jt6295_adpcm.v b/rtl/modules/jt6295/hdl/jt6295_adpcm.v
+index a04a0c3..a7b7bd4 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_adpcm.v
++++ b/rtl/modules/jt6295/hdl/jt6295_adpcm.v
+@@ -26,8 +26,24 @@ module jt6295_adpcm(
+     input                    en,
+     input             [ 3:0] att,
+     input             [ 3:0] data,
+-    output reg signed [11:0] sound
++    output reg signed [11:0] sound,
++    // state access at device auto_ss_base_device_idx, the delay lines at +1 to +3
++    input                    state_freeze,
++    input                    auto_ss_rd,
++    input                    auto_ss_wr,
++    input             [31:0] auto_ss_data_in,
++    input             [ 7:0] auto_ss_device_idx,
++    input             [15:0] auto_ss_state_idx,
++    input             [ 7:0] auto_ss_base_device_idx,
++    output            [31:0] auto_ss_data_out,
++    output                   auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
++wire [31:0] state_enable, state_att, state_sound;
++wire        ack_enable, ack_att, ack_sound;
++reg  [31:0] local_state;
++reg         local_ack;
+ 
+ 
+ reg [10:0] lut[0:48];
+@@ -59,7 +75,22 @@ always @(posedge clk, posedge rst ) begin
+         dn_IV   <= 12'd0;
+         qn_IV   <= 12'd0;
+         qn_V    <= 12'd0;
+-    end else if(cen) begin
++    end else if( state_write ) begin
++        case( auto_ss_state_idx )
++            16'd0: begin dn_II <= auto_ss_data_in[11:0]; dn_III <= auto_ss_data_in[23:12]; end
++            16'd1: begin dn_IV <= auto_ss_data_in[11:0]; qn_II <= auto_ss_data_in[23:12]; end
++            16'd2: begin qn_III <= auto_ss_data_in[11:0]; qn_IV <= auto_ss_data_in[23:12]; end
++            16'd3: qn_V <= auto_ss_data_in[11:0];
++            16'd4: begin delta_idx_I <= auto_ss_data_in[24:19]; delta_idx_II <= auto_ss_data_in[30:25]; end
++            16'd5: begin
++                delta_idx_III <= auto_ss_data_in[5:0]; delta_idx_IV <= auto_ss_data_in[11:6];
++                idx_inc_II <= auto_ss_data_in[17:12]; factor_II <= auto_ss_data_in[20:18];
++                factor_III <= auto_ss_data_in[23:21]; factor_IV <= auto_ss_data_in[24];
++                { sign_V, sign_IV, sign_III, sign_II } <= auto_ss_data_in[28:25];
++            end
++            default: ;
++        endcase
++    end else if( cen && !state_freeze ) begin
+         // I
+         case( data[1:0] )
+             2'd0: idx_inc_II <= 6'd2;
+@@ -101,7 +132,16 @@ jt6295_sh_rst #(.WIDTH(1), .STAGES(4) ) u_enable
+     .clk    ( clk       ),
+     .clk_en ( cen       ),
+     .din    ( en        ),
+-    .drop   ( en_V      )
++    .drop   ( en_V      ),
++    .state_freeze           ( state_freeze  ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd1 ),
++    .auto_ss_data_out       ( state_enable  ),
++    .auto_ss_ack            ( ack_enable    )
+ );
+ 
+ wire [3:0] att_V;
+@@ -112,7 +152,16 @@ jt6295_sh_rst #(.WIDTH(4), .STAGES(4) ) u_att
+     .clk    ( clk       ),
+     .clk_en ( cen       ),
+     .din    ( att       ),
+-    .drop   ( att_V     )
++    .drop   ( att_V     ),
++    .state_freeze           ( state_freeze  ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd2 ),
++    .auto_ss_data_out       ( state_att     ),
++    .auto_ss_ack            ( ack_att       )
+ );
+ 
+ 
+@@ -138,7 +187,13 @@ always @(posedge clk, posedge rst) begin
+         snd_VI  <= 12'd0;
+         gain_VI <= 7'd0;
+         sound   <= 12'd0;
+-    end else if(cen) begin
++    end else if( state_write ) begin
++        case( auto_ss_state_idx )
++            16'd3: snd_VI <= auto_ss_data_in[23:12];
++            16'd4: begin sound <= auto_ss_data_in[11:0]; gain_VI <= auto_ss_data_in[18:12]; end
++            default: ;
++        endcase
++    end else if( cen && !state_freeze ) begin
+         snd_VI  <= snd_V;
+         gain_VI <= gain_lut[att_V];
+         sound   <= mul_VI[16:5];
+@@ -150,9 +205,39 @@ jt6295_sh_rst #(.WIDTH(12), .STAGES(4) ) u_sound(
+     .clk    ( clk       ),
+     .clk_en ( cen       ),
+     .din    ( snd_V     ),
+-    .drop   ( snd_out   )
++    .drop   ( snd_out   ),
++    .state_freeze           ( state_freeze  ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd3 ),
++    .auto_ss_data_out       ( state_sound   ),
++    .auto_ss_ack            ( ack_sound     )
+ );
+ 
++// state read: the decoder's registers here, the delay lines from their own instances
++always @(*) begin
++    local_state = 32'd0;
++    local_ack   = 1'b0;
++    if( auto_ss_rd && device_match ) case( auto_ss_state_idx )
++        16'd0: begin local_ack = 1'b1; local_state = { 8'd0, dn_III, dn_II }; end
++        16'd1: begin local_ack = 1'b1; local_state = { 8'd0, qn_II, dn_IV }; end
++        16'd2: begin local_ack = 1'b1; local_state = { 8'd0, qn_IV, qn_III }; end
++        16'd3: begin local_ack = 1'b1; local_state = { 8'd0, snd_VI, qn_V }; end
++        16'd4: begin local_ack = 1'b1; local_state = { 1'b0, delta_idx_II, delta_idx_I, gain_VI, sound }; end
++        16'd5: begin
++            local_ack   = 1'b1;
++            local_state = { 3'd0, sign_V, sign_IV, sign_III, sign_II, factor_IV, factor_III, factor_II, idx_inc_II,
++                            delta_idx_IV, delta_idx_III };
++        end
++        default: ;
++    endcase
++end
++assign auto_ss_data_out = local_state | state_enable | state_att | state_sound;
++assign auto_ss_ack      = local_ack | ack_enable | ack_att | ack_sound;
++
+ initial begin
+ lut[ 0] = 11'd0016; lut[ 1] = 11'd0017; lut[ 2] = 11'd0019; lut[ 3] = 11'd0021; lut[ 4] = 11'd0023; lut[ 5] = 11'd0025; lut[ 6] = 11'd0028;
+ lut[ 7] = 11'd0031; lut[ 8] = 11'd0034; lut[ 9] = 11'd0037; lut[10] = 11'd0041; lut[11] = 11'd0045; lut[12] = 11'd0050; lut[13] = 11'd0055;
+diff --git a/rtl/modules/jt6295/hdl/jt6295_ctrl.v b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+index 5df75c1..37dab06 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_ctrl.v
++++ b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+@@ -45,8 +45,20 @@ module jt6295_ctrl #(parameter RST_ALL=1, TRX_RESTART=1)(
+     input                  zero,
+     // the write-edge register and the second-byte flag, for the status timing
+     output                 wr_last,
+-    output                 wr_cmd
++    output                 wr_cmd,
++    // state access at device auto_ss_base_device_idx
++    input                  state_freeze,
++    input                  auto_ss_rd,
++    input                  auto_ss_wr,
++    input      [31:0]      auto_ss_data_in,
++    input      [ 7:0]      auto_ss_device_idx,
++    input      [15:0]      auto_ss_state_idx,
++    input      [ 7:0]      auto_ss_base_device_idx,
++    output reg [31:0]      auto_ss_data_out,
++    output reg             auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
+ 
+ reg  last_wrn;
+ wire negedge_wrn  = !wrn && last_wrn;
+@@ -61,7 +73,11 @@ assign wr_last = last_wrn;
+ assign wr_cmd  = cmd;
+ 
+ always @(posedge clk) begin
+-    last_wrn <= wrn;
++    if( state_write ) begin
++        if( auto_ss_state_idx == 16'd4 ) last_wrn <= auto_ss_data_in[3];
++    end else if( !state_freeze ) begin
++        last_wrn <= wrn;
++    end
+     if( rst && RST_ALL ) last_wrn <= 1'b1;
+ end
+ 
+@@ -97,7 +113,16 @@ always @(posedge clk) begin
+         pull     <= 1'b1;
+         phrase   <= 7'd0;
+         new_att  <= 0;
+-    end else begin
++    end else if( state_write ) begin
++        case( auto_ss_state_idx )
++            16'd3: begin
++                phrase <= auto_ss_data_in[6:0]; ch <= auto_ss_data_in[10:7];
++                new_att <= auto_ss_data_in[14:11]; stop <= auto_ss_data_in[18:15];
++            end
++            16'd4: begin cmd <= auto_ss_data_in[4]; pull <= auto_ss_data_in[5]; end
++            default: ;
++        endcase
++    end else if( !state_freeze ) begin
+         // TRX_RESTART: a stop stays pending until its own voice takes it
+         if( TRX_RESTART ) begin
+             stop <= stop & ~stop_ack;
+@@ -145,7 +170,18 @@ always @(posedge clk) begin
+             new_start <= 0;
+             new_stop  <= 0;
+         end
+-    end else begin
++    end else if( state_write ) begin
++        case( auto_ss_state_idx )
++            16'd0: new_start <= auto_ss_data_in[17:0];
++            16'd1: start_addr <= auto_ss_data_in[17:0];
++            16'd2: begin stop_addr <= auto_ss_data_in[17:0]; new_stop <= auto_ss_data_in[27:18]; end
++            16'd3: begin
++                att <= auto_ss_data_in[22:19]; start <= auto_ss_data_in[26:23]; addr_lsb <= auto_ss_data_in[29:27];
++            end
++            16'd4: begin st <= auto_ss_data_in[2:0]; push <= auto_ss_data_in[6]; wrom <= auto_ss_data_in[7]; end
++            default: ;
++        endcase
++    end else if( !state_freeze ) begin
+         if( st!=7 ) begin
+             wrom <= 0;
+             if( !wrom && rom_ok ) begin
+@@ -181,4 +217,18 @@ always @(posedge clk) begin
+     end
+ end
+ 
++// state read
++always @(*) begin
++    auto_ss_data_out = 32'd0;
++    auto_ss_ack      = 1'b0;
++    if( auto_ss_rd && device_match ) case( auto_ss_state_idx )
++        16'd0: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 14'd0, new_start }; end
++        16'd1: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 14'd0, start_addr }; end
++        16'd2: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 4'd0, new_stop, stop_addr }; end
++        16'd3: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 2'd0, addr_lsb, start, att, stop, new_att, ch, phrase }; end
++        16'd4: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 24'd0, wrom, push, pull, cmd, last_wrn, st }; end
++        default: ;
++    endcase
++end
++
+ endmodule
+diff --git a/rtl/modules/jt6295/hdl/jt6295_rom.v b/rtl/modules/jt6295/hdl/jt6295_rom.v
+index 908ba5d..4ee7adf 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_rom.v
++++ b/rtl/modules/jt6295/hdl/jt6295_rom.v
+@@ -44,22 +44,47 @@ module jt6295_rom #(parameter RST_ALL=1)(
+     // ROM interface
+     output reg [17:0] rom_addr,
+     input      [ 7:0] rom_data,
+-    input             rom_ok
++    input             rom_ok,
++    // state access at device auto_ss_base_device_idx
++    input             state_freeze,
++    input             auto_ss_rd,
++    input             auto_ss_wr,
++    input      [31:0] auto_ss_data_in,
++    input      [ 7:0] auto_ss_device_idx,
++    input      [15:0] auto_ss_state_idx,
++    input      [ 7:0] auto_ss_base_device_idx,
++    output reg [31:0] auto_ss_data_out,
++    output reg        auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
+ 
+ reg [7:0] st;
+ reg [1:0] wait2;
+ 
+ always @(posedge clk) begin
+-    if(cen4 ) st <= 8'h80;
+-    else if(cen32) st <= { st[6:0], st[7] };
++    if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) st <= auto_ss_data_in[25:18];
++    end else if( !state_freeze ) begin
++        if(cen4 ) st <= 8'h80;
++        else if(cen32) st <= { st[6:0], st[7] };
++    end
+     if( rst && RST_ALL ) st <= 8'h80;
+ end
+ 
+ wire new_addr = rom_addr != ctrl_addr;
+ 
+ always @(posedge clk) begin
+-    case(st)
++    if( state_write ) begin
++        case( auto_ss_state_idx )
++            16'd0: rom_addr <= auto_ss_data_in[17:0];
++            16'd1: begin
++                adpcm_dout <= auto_ss_data_in[7:0]; ctrl_dout <= auto_ss_data_in[15:8];
++                wait2 <= auto_ss_data_in[17:16]; ctrl_ok <= auto_ss_data_in[18];
++            end
++            default: ;
++        endcase
++    end else if( !state_freeze ) case(st)
+         8'b1,8'b10: begin
+             rom_addr   <= adpcm_addr;
+             adpcm_dout <= rom_data;
+@@ -89,4 +114,15 @@ always @(posedge clk) begin
+     end
+ end
+ 
++// state read
++always @(*) begin
++    auto_ss_data_out = 32'd0;
++    auto_ss_ack      = 1'b0;
++    if( auto_ss_rd && device_match ) case( auto_ss_state_idx )
++        16'd0: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 6'd0, st, rom_addr }; end
++        16'd1: begin auto_ss_ack = 1'b1; auto_ss_data_out = { 13'd0, ctrl_ok, wait2, ctrl_dout, adpcm_dout }; end
++        default: ;
++    endcase
++end
++
+ endmodule
+diff --git a/rtl/modules/jt6295/hdl/jt6295_serial.v b/rtl/modules/jt6295/hdl/jt6295_serial.v
+index b037e1b..809f015 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_serial.v
++++ b/rtl/modules/jt6295/hdl/jt6295_serial.v
+@@ -40,8 +40,24 @@ module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1, TRX_RESTART=1)(
+     // serialized data
+     output reg          pipe_en,
+     output reg [ 3:0]   pipe_att,
+-    output reg [ 3:0]   pipe_data
++    output reg [ 3:0]   pipe_data,
++    // state access at device auto_ss_base_device_idx, the voice registers at +1
++    input               state_freeze,
++    input               auto_ss_rd,
++    input               auto_ss_wr,
++    input      [31:0]   auto_ss_data_in,
++    input      [ 7:0]   auto_ss_device_idx,
++    input      [15:0]   auto_ss_state_idx,
++    input      [ 7:0]   auto_ss_base_device_idx,
++    output     [31:0]   auto_ss_data_out,
++    output              auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
++wire [31:0] state_cnt;
++wire        ack_cnt;
++reg  [31:0] local_state;
++reg         local_ack;
+ 
+ localparam CSRW = 18+19+4+1;
+ 
+@@ -57,7 +73,9 @@ reg         up_start, up_stop;
+ always @(posedge clk, posedge rst) begin
+     if(rst)
+         ch <= 4'b1;
+-    else begin
++    else if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) ch <= auto_ss_data_in[3:0];
++    end else if( !state_freeze ) begin
+         // if(cen4) ch <= { ch[0], ch[3:1]  };
+         if(cen4) ch <= { ch[2:0], ch[3]  };
+     end
+@@ -80,7 +98,11 @@ always @(posedge clk, posedge rst ) begin
+         busy <= 4'd0;
+         stop_ack <= 4'd0;
+         if( RST_ALL ) ack <= 4'd0;
+-    end else begin
++    end else if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) begin
++            ack <= auto_ss_data_in[7:4]; busy <= auto_ss_data_in[11:8]; stop_ack <= auto_ss_data_in[24:21];
++        end
++    end else if( !state_freeze ) begin
+         // TRX_RESTART: busy changes on the edge that commits the voice
+         if( !TRX_RESTART || cen4 ) begin
+             case( ch )
+@@ -137,7 +159,16 @@ jt6295_sh_rst #(.WIDTH(CSRW), .STAGES(4) ) u_cnt(
+     .clk    ( clk       ),
+     .clk_en ( cen4      ),
+     .din    ( csr_in    ),
+-    .drop   ( csr_out   )
++    .drop   ( csr_out   ),
++    .state_freeze           ( state_freeze  ),
++    .auto_ss_rd             ( auto_ss_rd    ),
++    .auto_ss_wr             ( auto_ss_wr    ),
++    .auto_ss_data_in        ( auto_ss_data_in ),
++    .auto_ss_device_idx     ( auto_ss_device_idx ),
++    .auto_ss_state_idx      ( auto_ss_state_idx ),
++    .auto_ss_base_device_idx( auto_ss_base_device_idx + 8'd1 ),
++    .auto_ss_data_out       ( state_cnt     ),
++    .auto_ss_ack            ( ack_cnt       )
+ );
+ 
+ // Channel data is latched for a clock cycle to wait for ROM data
+@@ -147,7 +178,11 @@ always @(posedge clk, posedge rst) begin
+         pipe_data<= 4'd0;
+         pipe_en  <= 1'b0;
+         pipe_att <= 4'd0;
+-    end else if(cen4) begin
++    end else if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) begin
++            pipe_att <= auto_ss_data_in[15:12]; pipe_data <= auto_ss_data_in[19:16]; pipe_en <= auto_ss_data_in[20];
++        end
++    end else if( cen4 && !state_freeze ) begin
+         // data
+         pipe_data <= !cnt[0] ? rom_data[7:4] : rom_data[3:0];
+         // attenuation
+@@ -157,4 +192,16 @@ always @(posedge clk, posedge rst) begin
+     end
+ end
+ 
++// state read: the block's registers here, the voice registers from u_cnt
++always @(*) begin
++    local_state = 32'd0;
++    local_ack   = 1'b0;
++    if( auto_ss_rd && device_match && auto_ss_state_idx == 16'd0 ) begin
++        local_ack   = 1'b1;
++        local_state = { 7'd0, stop_ack, pipe_en, pipe_data, pipe_att, busy, ack, ch };
++    end
++end
++assign auto_ss_data_out = local_state | state_cnt;
++assign auto_ss_ack      = local_ack | ack_cnt;
++
+ endmodule
+diff --git a/rtl/modules/jt6295/hdl/jt6295_sh_rst.v b/rtl/modules/jt6295/hdl/jt6295_sh_rst.v
+index 8a0055b..1f692fe 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_sh_rst.v
++++ b/rtl/modules/jt6295/hdl/jt6295_sh_rst.v
+@@ -28,8 +28,20 @@ module jt6295_sh_rst #(parameter WIDTH=5, STAGES=32, RSTVAL=1'b0 )
+ 	input 					clk,
+ 	input					clk_en /* synthesis direct_enable */,
+ 	input		[WIDTH-1:0]	din,
+-   	output		[WIDTH-1:0]	drop
++   	output		[WIDTH-1:0]	drop,
++    // state access: one word per bit lane at device auto_ss_base_device_idx
++    input                   state_freeze,
++    input                   auto_ss_rd,
++    input                   auto_ss_wr,
++    input        [31:0]     auto_ss_data_in,
++    input        [ 7:0]     auto_ss_device_idx,
++    input        [15:0]     auto_ss_state_idx,
++    input        [ 7:0]     auto_ss_base_device_idx,
++    output       [31:0]     auto_ss_data_out,
++    output                  auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
+ 
+ reg [STAGES-1:0] bits[WIDTH-1:0];
+ 
+@@ -47,11 +59,16 @@ generate
+ 		always @(posedge clk, posedge rst) 
+ 			if( rst ) begin
+ 				bits[i] <= {STAGES{RSTVAL}};
+-			end else if(clk_en) begin
++			end else if( state_write && auto_ss_state_idx == i ) begin
++				bits[i] <= auto_ss_data_in[STAGES-1:0];
++			end else if( clk_en && !state_freeze ) begin
+ 				bits[i] <= {bits[i][STAGES-2:0], din[i]};
+ 			end
+ 		assign drop[i] = bits[i][STAGES-1];
+ 	end
+ endgenerate
+ 
++assign auto_ss_ack      = auto_ss_rd && device_match && auto_ss_state_idx < WIDTH;
++assign auto_ss_data_out = auto_ss_ack ? {{(32-STAGES){1'b0}}, bits[auto_ss_state_idx]} : 32'd0;
++
+ endmodule
+diff --git a/rtl/modules/jt6295/hdl/jt6295_timing.v b/rtl/modules/jt6295/hdl/jt6295_timing.v
+index ac95599..dcfda3a 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_timing.v
++++ b/rtl/modules/jt6295/hdl/jt6295_timing.v
+@@ -32,8 +32,20 @@ module jt6295_timing #(parameter RST_ALL=1)(
+     output reg  cen_sr4,  // 4x sample rate
+     output reg  cen_sr4b, // 4x sample rate, 180 shift
+     output reg  cen_sr32,
+-    output reg  cen_48k   // 48 kHz low pass filter
++    output reg  cen_48k,  // 48 kHz low pass filter
++    // state access at device auto_ss_base_device_idx
++    input             state_freeze,
++    input             auto_ss_rd,
++    input             auto_ss_wr,
++    input      [31:0] auto_ss_data_in,
++    input      [ 7:0] auto_ss_device_idx,
++    input      [15:0] auto_ss_state_idx,
++    input      [ 7:0] auto_ss_base_device_idx,
++    output reg [31:0] auto_ss_data_out,
++    output reg        auto_ss_ack
+ );
++wire device_match = auto_ss_device_idx == auto_ss_base_device_idx;
++wire state_write = auto_ss_wr && device_match;
+ 
+ localparam [7:0] N48=8'd6, D48=8'd125;
+ 
+@@ -45,8 +57,12 @@ reg  [7:0] cnt48=0;
+ wire       over48 = cnt48>=D48;
+ 
+ always @(posedge clk) begin
+-    if(cen) cnt48 <= over48 ? cnt48-(D48-N48) : cnt48+N48;
+-    cen_48k <= over48 && cen;
++    if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) begin cnt48 <= auto_ss_data_in[7:0]; cen_48k <= auto_ss_data_in[17]; end
++    end else if( !state_freeze ) begin
++        if(cen) cnt48 <= over48 ? cnt48-(D48-N48) : cnt48+N48;
++        cen_48k <= over48 && cen;
++    end
+     if( rst && RST_ALL ) begin
+         cnt48   <= 0;
+         cen_48k <= 0;
+@@ -54,6 +70,12 @@ always @(posedge clk) begin
+ end
+ 
+ always @(posedge clk) begin
++    if( state_write ) begin
++        if( auto_ss_state_idx == 16'd0 ) begin
++            cnt <= auto_ss_data_in[13:8]; base <= auto_ss_data_in[16:14]; cen_sr <= auto_ss_data_in[18];
++            cen_sr32 <= auto_ss_data_in[19]; cen_sr4 <= auto_ss_data_in[20]; cen_sr4b <= auto_ss_data_in[21];
++        end
++    end else if( !state_freeze ) begin
+     cen_sr4 <= 1'd0;
+     cen_sr4b<= 1'd0;
+     cen_sr  <= 1'd0;
+@@ -67,6 +89,7 @@ always @(posedge clk) begin
+         cen_sr4b<= !cnt[5] && cnt[2:0] == 3'b100 && base == 3'd0;
+         cen_sr  <= {cnt,base} == 9'd0;
+     end
++    end
+     if( rst && RST_ALL ) begin
+         base     <= 0;
+         cnt      <= 0;
+@@ -77,4 +100,14 @@ always @(posedge clk) begin
+     end
+ end
+ 
++// state read
++always @(*) begin
++    auto_ss_data_out = 32'd0;
++    auto_ss_ack      = 1'b0;
++    if( auto_ss_rd && device_match && auto_ss_state_idx == 16'd0 ) begin
++        auto_ss_ack      = 1'b1;
++        auto_ss_data_out = { 10'd0, cen_sr4b, cen_sr4, cen_sr32, cen_sr, cen_48k, base, cnt, cnt48 };
++    end
++end
++
+ endmodule

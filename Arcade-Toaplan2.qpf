@@ -1,0 +1,3 @@
+QUARTUS_VERSION = "17.0"
+PROJECT_REVISION = "Arcade-Toaplan2"
+PROJECT_REVISION = "Arcade-Toaplan2_dbg"

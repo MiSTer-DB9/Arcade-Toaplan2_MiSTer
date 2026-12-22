@@ -1,0 +1,24 @@
+diff --git a/rtl/modules/opl2_fpga_MiSTer/src/timers.sv b/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+index 230c19f..a043a12 100644
+--- a/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
++++ b/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/timers.sv lines 1-154, Greg Taylor, LGPL-3.0-or-later.
+-// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5, O7 (PHASE5_PIPIBIBIS_PLAN 12.1, PHASE6_TEKIPAKI_PLAN 12); see patches/.
+ // Arcade-Toaplan2MD patch O5: the free-running timer prescaler, sample events since the board reset (PLAN D38)
++// Arcade-Toaplan2MD patch O7: a set mask bit clears its timer flag continuously, as YM3812-LLE (PLAN D50)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: 04 with D7 = 1 keeps D0-D6; timers on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -170,6 +171,9 @@ module timers
+             ft2 <= ss_d[1];
+         end
+ 
++        if (mt1) ft1 <= 0; // O7: a set mask bit clears its flag (LLE)
++        if (mt2) ft2 <= 0;
++
+         if (reset || irq_rst) begin
+             ft1 <= 0;
+             ft2 <= 0;

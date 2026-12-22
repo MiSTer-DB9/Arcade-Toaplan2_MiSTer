@@ -1,0 +1,1073 @@
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/calc_envelope_shift.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/calc_envelope_shift.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/calc_envelope_shift.sv	2026-11-26 23:19:32.668505700 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/calc_envelope_shift.sv	2026-11-27 03:45:24.754813300 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: envelope timer on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -58,7 +59,11 @@
+     input wire [REG_BLOCK_WIDTH-1:0] block,
+     input wire [REG_ENV_WIDTH-1:0] requested_rate_p0,
+     output logic [REG_ENV_WIDTH-1:0] rate_hi_p2 = 0,
+-    output logic [ENV_SHIFT_WIDTH-1:0] env_shift_p2 = 0
++    output logic [ENV_SHIFT_WIDTH-1:0] env_shift_p2 = 0,
++    input wire ss_wr, // M2 state port: words 160 (envelope timer) and 161 ({eg_state, eg_add, eg_timer_lo})
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_es
+ );
+     localparam EG_TIMER_WIDTH = 13;
+     localparam PIPELINE_DELAY = 3;
+@@ -176,5 +181,17 @@
+ 
+             eg_state <= !eg_state;
+         end
++        else if (ss_wr && ss_a == 9'h160)
++            eg_timer <= ss_d[EG_TIMER_WIDTH-1:0];
++        else if (ss_wr && ss_a == 9'h161)
++            {eg_state, eg_add, eg_timer_lo} <= ss_d[EG_ADD_WIDTH+2:0];
++
++    always_comb
++        if (ss_a == 9'h160)
++            ss_q_es = 32'(eg_timer);
++        else if (ss_a == 9'h161)
++            ss_q_es = 32'({eg_state, eg_add, eg_timer_lo});
++        else
++            ss_q_es = 32'd0;
+ endmodule
+ `default_nettype wire
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/calc_phase_inc.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/calc_phase_inc.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/calc_phase_inc.sv	2026-11-26 23:19:32.685787400 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/calc_phase_inc.sv	2026-11-27 03:46:02.589637200 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: vibrato counter on the state port (PLAN 7.8 M2)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: vibrato offset added to f_num before block shift (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -55,7 +56,11 @@
+     input wire [REG_BLOCK_WIDTH-1:0] block,
+     input wire vib,
+     input wire dvb,
+-    output logic [PHASE_ACC_WIDTH-1:0] phase_inc_p2
++    output logic [PHASE_ACC_WIDTH-1:0] phase_inc_p2,
++    input wire ss_wr, // M2 state port: the vibrato counter (word 163), read data from vibrato
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_pi
+ );
+     localparam PIPELINE_DELAY = 2;
+ 
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/calc_rhythm_phase.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/calc_rhythm_phase.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/calc_rhythm_phase.sv	2026-11-26 23:19:32.682271600 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/calc_rhythm_phase.sv	2026-11-27 03:46:02.283760800 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: noise and rhythm phases on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -56,7 +57,11 @@
+     input wire [OP_NUM_WIDTH-1:0] op_num,
+     input wire [PHASE_FINAL_WIDTH-1:0] phase_p2,
+     input var operator_t op_type_p0,
+-    output logic [PHASE_FINAL_WIDTH-1:0] rhythm_phase_p3 = 0
++    output logic [PHASE_FINAL_WIDTH-1:0] rhythm_phase_p3 = 0,
++    input wire ss_wr, // M2 state port: words 164 (noise) and 165 ({tc, hh} phase kept for the other slots)
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_rp
+ );
+     localparam PIPELINE_DELAY = 3;
+     localparam RAND_POLYNOMIAL = 'h800302; // verified on real opl3
+@@ -107,6 +112,9 @@
+         // Store the top cymbal phase when it comes by
+         if (sample_clk_en_p[2] && op_num_p[2] == 17)
+             tc_phase_friend <= phase_p2;
++
++        if (ss_wr && ss_a == 9'h165)
++            {tc_phase_friend, hh_phase_friend} <= ss_d[2*PHASE_FINAL_WIDTH-1:0];
+     end
+ 
+     always_comb begin
+@@ -130,10 +138,21 @@
+         /*
+          * Only update once per sample, not every operator time slot
+          */
+-        if (sample_clk_en && op_num == 0)
++        if (sample_clk_en && op_num == 0) begin
+             if (rand_num & 1)
+                 rand_num <= (rand_num ^ RAND_POLYNOMIAL) >> 1;
+             else
+                 rand_num <= rand_num >> 1;
++        end
++        else if (ss_wr && ss_a == 9'h164)
++            rand_num <= ss_d[RAND_NUM_WIDTH-1:0];
++
++    always_comb
++        if (ss_a == 9'h164)
++            ss_q_rp = 32'(rand_num);
++        else if (ss_a == 9'h165)
++            ss_q_rp = 32'({tc_phase_friend, hh_phase_friend});
++        else
++            ss_q_rp = 32'd0;
+ endmodule
+ `default_nettype wire
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/channels.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/channels.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/channels.sv	2026-11-26 23:19:32.664968100 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/channels.sv	2026-11-27 03:53:25.261727000 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: IC clear of ryt and connections, last sample on the state port (PLAN 7.8 M2)
+ // opl2_fpga_MiSTer 063fcb9 + author's accumulator line from va7deo/zerowing e0b04ee (channel_out not doubled) (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -52,7 +53,12 @@
+     input var opl2_reg_wr_t opl2_reg_wr,
+     input wire sample_clk_en,
+     output logic sample_valid,
+-    output logic signed [DAC_OUTPUT_WIDTH-1:0] sample
++    output logic signed [DAC_OUTPUT_WIDTH-1:0] sample,
++    input wire ss_frz, // M2 state port: halted, write strobe, word address and data, read data
++    input wire ss_wr,
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_ch
+ );
+     localparam CHANNEL_OUT_WIDTH = OP_OUT_WIDTH + 2;
+ 
+@@ -67,6 +73,8 @@
+     logic ryt = 0; // rhythm mode on/off
+     logic cnt; // operator connection
+     logic [REG_FB_WIDTH-1:0] fb_dummy;
++    logic [31:0] ss_q_co;
++    logic ss_wch;
+ 
+     enum {
+         IDLE,
+@@ -93,17 +101,24 @@
+     } signals;
+     // verilator lint_on UNOPTFLAT
+ 
+-    always_ff @(posedge clk)
++    // IC (reset) clears every register (manual p.7, p.11)
++    always_ff @(posedge clk) begin
+         if (opl2_reg_wr.valid && opl2_reg_wr.address == 'hBD)
+             ryt <= opl2_reg_wr.data[5];
++        if (reset)
++            ryt <= 0;
++    end
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(1),
+         .DEPTH('h9),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) cnt_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'hC0 && opl2_reg_wr.address <= 'hC8),
+         .reb('1),
+         .addra(opl2_reg_wr.address[$clog2('h9)-1:0]),
+@@ -196,8 +211,11 @@
+         endcase
+     end
+ 
++    // M2: the last sample (word 16A); a write also sends it to the DAC side again
++    always_comb ss_wch = ss_wr && ss_a == 9'h16A;
++
+     always_ff @(posedge clk)
+-        channel_valid <= signals.latch_channels;
++        channel_valid <= signals.latch_channels || ss_wch;
+ 
+     /*
+      * Clamp output channels
+@@ -211,6 +229,10 @@
+             else
+                 channel <= self.channel_acc_pre_clamp;
+         end
++        else if (ss_wch)
++            channel <= ss_d[SAMPLE_WIDTH-1:0];
++
++    always_comb ss_q_ch = ss_q_co | (ss_a == 9'h16A ? {16'd0, channel} : 32'd0);
+ 
+     dac_prep dac_prep (
+         .*
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/clk_div.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/clk_div.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/clk_div.sv	2026-11-26 23:19:32.664968100 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/clk_div.sv	2026-11-27 03:42:16.869086200 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: halt at a fixed idle phase for the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -45,18 +46,33 @@
+ /* altera message_off 10230 */
+ 
+ module clk_div #(
+-    parameter CLK_DIV_COUNT = 0
++    parameter CLK_DIV_COUNT = 0,
++    parameter SS_PHASE = 0 // M2: counter value a halt waits for (operator and channel pipelines idle)
+ )(
+     input wire clk,
+-    output logic clk_en = 0
++    input wire ss_halt, // M2: halt request
++    input wire [8:0] ss_a,
++    output logic clk_en = 0,
++    output logic ss_frz = 0, // M2: halted
++    output logic ss_stall, // M2: halted this clock (timers too)
++    output logic [31:0] ss_q_cd
+ );
+     logic [$clog2(CLK_DIV_COUNT)-1:0] counter = 0;
+ 
++    always_comb ss_stall = ss_halt && (ss_frz || counter == SS_PHASE);
++
++    always_ff @(posedge clk)
++        ss_frz <= ss_stall;
++
+     always_ff @(posedge clk)
+-        if (counter == CLK_DIV_COUNT - 1)
+-            counter <= 0;
+-        else
+-            counter <= counter + 1;
++        if (!ss_stall) begin
++            if (counter == CLK_DIV_COUNT - 1)
++                counter <= 0;
++            else
++                counter <= counter + 1;
++        end
++
++    always_comb ss_q_cd = ss_a == 9'h169 ? 32'(counter) : 32'd0; // read only: SS_PHASE when halted
+ 
+     always_ff @(posedge clk)
+         clk_en <= (counter == CLK_DIV_COUNT - 1);
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/control_operators.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/control_operators.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/control_operators.sv	2026-11-26 23:19:32.672302300 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/control_operators.sv	2026-11-27 03:44:04.181898800 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: IC clear of every register, 01 D5 waveform enable, registers on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -54,7 +55,12 @@
+     input var opl2_reg_wr_t opl2_reg_wr,
+     input wire ryt,
+     output operator_out_t operator_out,
+-    output logic ops_done_pulse = 0
++    output logic ops_done_pulse = 0,
++    input wire ss_frz, // M2 state port: halted, write strobe, word address and data, read data
++    input wire ss_wr,
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_co
+ );
+     localparam PIPELINE_DELAY = 6;
+     localparam MODULATION_DELAY = 1; // output of operator 0 must be ready by cycle 2 of operator 3 so it can modulate it
+@@ -89,6 +95,8 @@
+     logic [REG_ENV_WIDTH-1:0] sl;    // sustain level
+     logic [REG_ENV_WIDTH-1:0] rr;    // release rate
+     logic [REG_WS_WIDTH-1:0] ws;     // waveform select
++    logic [REG_WS_WIDTH-1:0] ws_reg; // E0-F5 as written
++    logic [31:0] ss_q_op;
+     logic [$clog2('h16)-1:0] operator_mem_rd_address;
+ 
+     logic [REG_FNUM_WIDTH-1:0] fnum;   // f-number (scale data within the octave)
+@@ -107,9 +115,14 @@
+     logic tom = 0; // tom-tom key-on
+     logic tc = 0;  // top-cymbal key-on
+     logic hh = 0;  // hi-hat key-on
++    logic wse = 0; // waveform select enable (01 D5)
+ 
+-    always_ff @(posedge clk)
++    // IC (reset) clears every register (manual p.7, p.11)
++    always_ff @(posedge clk) begin
+         if (opl2_reg_wr.valid) begin
++            if (opl2_reg_wr.address == 1)
++                wse <= opl2_reg_wr.data[5];
++
+             if (opl2_reg_wr.address == 8)
+                 nts <= opl2_reg_wr.data[6];
+ 
+@@ -124,6 +137,22 @@
+             end
+         end
+ 
++        if (reset) begin
++            wse <= 0;
++            nts <= 0;
++            dam <= 0;
++            dvb <= 0;
++            bd  <= 0;
++            sd  <= 0;
++            tom <= 0;
++            tc  <= 0;
++            hh  <= 0;
++        end
++    end
++
++    // with 01 D5 = 0 every slot is a sine wave, as on the YM3526 (manual p.11, p.20)
++    always_comb ws = wse ? ws_reg : '0;
++
+     always_comb
+         if (op_num < 6)
+             operator_mem_rd_address = op_num;
+@@ -132,79 +161,94 @@
+         else
+             operator_mem_rd_address = op_num + 4;
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(REG_FILE_DATA_WIDTH),
+         .DEPTH('h16),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) am_vib_egt_ksr_mult_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'h20 && opl2_reg_wr.address <= 'h35),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h16)-1:0]),
+-        .addrb(operator_mem_rd_address),
++        .addrb(ss_frz ? ss_a[4:0] : operator_mem_rd_address),
+         .dia(opl2_reg_wr.data),
+         .dob({am, vib, egt, ksr, mult})
+     );
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(REG_FILE_DATA_WIDTH),
+         .DEPTH('h16),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) ksl_tl_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'h40 && opl2_reg_wr.address <= 'h55),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h16)-1:0]),
+-        .addrb(operator_mem_rd_address),
++        .addrb(ss_frz ? ss_a[4:0] : operator_mem_rd_address),
+         .dia(opl2_reg_wr.data),
+         .dob({ksl, tl})
+     );
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(REG_FILE_DATA_WIDTH),
+         .DEPTH('h16),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) ar_dr_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'h60 && opl2_reg_wr.address <= 'h75),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h16)-1:0]),
+-        .addrb(operator_mem_rd_address),
++        .addrb(ss_frz ? ss_a[4:0] : operator_mem_rd_address),
+         .dia(opl2_reg_wr.data),
+         .dob({ar, dr})
+     );
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(REG_FILE_DATA_WIDTH),
+         .DEPTH('h16),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) sl_rr_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'h80 && opl2_reg_wr.address <= 'h95),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h16)-1:0]),
+-        .addrb(operator_mem_rd_address),
++        .addrb(ss_frz ? ss_a[4:0] : operator_mem_rd_address),
+         .dia(opl2_reg_wr.data),
+         .dob({sl, rr})
+     );
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(REG_WS_WIDTH),
+         .DEPTH('h16),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) ws_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'hE0 && opl2_reg_wr.address <= 'hF5),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h16)-1:0]),
+-        .addrb(operator_mem_rd_address),
++        .addrb(ss_frz ? ss_a[4:0] : operator_mem_rd_address),
+         .dia(opl2_reg_wr.data[REG_WS_WIDTH-1:0]),
+-        .dob(ws)
++        .dob(ws_reg)
+     );
+ 
+     always_comb begin
+@@ -248,17 +292,20 @@
+         endcase
+     end
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(REG_FILE_DATA_WIDTH),
+         .DEPTH('h9),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) fnum_low_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'hA0 && opl2_reg_wr.address <= 'hA8),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h9)-1:0]),
+-        .addrb(kon_block_fnum_channel_mem_rd_address),
++        .addrb(ss_frz ? ss_a[3:0] : kon_block_fnum_channel_mem_rd_address),
+         .dia(opl2_reg_wr.data),
+         .dob(fnum[7:0])
+     );
+@@ -277,7 +324,7 @@
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'hB0 && opl2_reg_wr.address <= 'hB8),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h9)-1:0]),
+-        .addrb(kon_block_fnum_channel_mem_rd_address),
++        .addrb(ss_frz ? ss_a[3:0] : kon_block_fnum_channel_mem_rd_address),
+         .dia(opl2_reg_wr.data[5]),
+         .dob(kon),
+         .reset_mem_done_pulse()
+@@ -285,38 +332,73 @@
+ 
+     localparam block_fnum_high_mem_width = $bits(block) + $bits(fnum[9:8]);
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(block_fnum_high_mem_width),
+         .DEPTH('h9),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(0)
+     ) block_fnum_high_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'hB0 && opl2_reg_wr.address <= 'hB8),
+         .reb(op_sample_clk_en),
+         .addra(opl2_reg_wr.address[$clog2('h9)-1:0]),
+-        .addrb(kon_block_fnum_channel_mem_rd_address),
++        .addrb(ss_frz ? ss_a[3:0] : kon_block_fnum_channel_mem_rd_address),
+         .dia(opl2_reg_wr.data[block_fnum_high_mem_width-1:0]),
+         .dob({block, fnum[9:8]})
+     );
+ 
+     localparam fb_cnt_mem_width = $bits(fb_p1) + $bits(cnt_p1);
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(fb_cnt_mem_width),
+         .DEPTH('h9),
+         .OUTPUT_DELAY(1),
+         .DEFAULT_VALUE(0)
+     ) fb_cnt_mem (
+         .clk,
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
+         .wea(opl2_reg_wr.valid && opl2_reg_wr.address >= 'hC0 && opl2_reg_wr.address <= 'hC8),
+-        .reb(op_sample_clk_en),
++        .reb(op_sample_clk_en || ss_frz),
+         .addra(opl2_reg_wr.address[$clog2('h9)-1:0]),
+-        .addrb(fb_cnt_channel_mem_rd_address),
++        .addrb(ss_frz ? ss_a[3:0] : fb_cnt_channel_mem_rd_address),
+         .dia(opl2_reg_wr.data[fb_cnt_mem_width-1:0]),
+         .dob({fb_p1, cnt_p1})
+     );
+ 
++    // M2: register-file words 000-0FF at their register address, as stored; then the operator state
++    always_comb begin
++        ss_q_co = ss_q_op;
++        if (!ss_a[8]) begin
++            if (ss_a[7:0] == 'h01)
++                ss_q_co = {26'd0, wse, 5'd0};
++            else if (ss_a[7:0] == 'h08)
++                ss_q_co = {25'd0, nts, 6'd0};
++            else if (ss_a[7:0] == 'hBD)
++                ss_q_co = {24'd0, dam, dvb, ryt, bd, sd, tom, tc, hh};
++            else if (ss_a[7:0] >= 'h20 && ss_a[7:0] <= 'h35)
++                ss_q_co = {24'd0, am, vib, egt, ksr, mult};
++            else if (ss_a[7:0] >= 'h40 && ss_a[7:0] <= 'h55)
++                ss_q_co = {24'd0, ksl, tl};
++            else if (ss_a[7:0] >= 'h60 && ss_a[7:0] <= 'h75)
++                ss_q_co = {24'd0, ar, dr};
++            else if (ss_a[7:0] >= 'h80 && ss_a[7:0] <= 'h95)
++                ss_q_co = {24'd0, sl, rr};
++            else if (ss_a[7:0] >= 'hE0 && ss_a[7:0] <= 'hF5)
++                ss_q_co = {30'd0, ws_reg};
++            else if (ss_a[7:0] >= 'hA0 && ss_a[7:0] <= 'hA8)
++                ss_q_co = {24'd0, fnum[7:0]};
++            else if (ss_a[7:0] >= 'hB0 && ss_a[7:0] <= 'hB8)
++                ss_q_co = {26'd0, kon, block, fnum[9:8]};
++            else if (ss_a[7:0] >= 'hC0 && ss_a[7:0] <= 'hC8)
++                ss_q_co = {28'd0, fb_p1, cnt_p1};
++        end
++    end
++
+     always_ff @(posedge clk)
+         unique case (op_num)
+         0, 1, 2, 6, 7, 8, 12:           use_feedback_p1 <= 1;
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/envelope_generator.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/envelope_generator.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/envelope_generator.sv	2026-11-26 23:19:32.687308400 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/envelope_generator.sv	2026-11-27 03:44:52.890508800 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: IC clear silences every envelope, envelope state on the state port (PLAN 7.8 M2)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: tremolo enable delayed with the operator pipeline (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -71,7 +72,12 @@
+     input wire [REG_BLOCK_WIDTH-1:0] block,
+     input wire key_on_p0,
+     output logic [FINAL_ENV_WIDTH-1:0] env_p3 = SILENCE,
+-    output logic pg_reset_p2
++    output logic pg_reset_p2,
++    input wire ss_frz, // M2 state port: halted, write strobe, word address and data, read data
++    input wire ss_wr,
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_eg
+ );
+     localparam PIPELINE_DELAY = 3;
+     localparam ENV_WIDTH = 9;
+@@ -107,6 +113,9 @@
+     logic [PIPELINE_DELAY:1] [ENV_WIDTH-1:0] env_int_p;
+     logic [PIPELINE_DELAY:1] key_on_p;
+     logic [PIPELINE_DELAY:1] eg_reset_p;
++    logic [31:0] ss_q_es, ss_q_tr;
++    logic ss_eg; // words 100-111: {state, level} of each slot
++    always_comb ss_eg = ss_a[8:5] == 4'b1000 && ss_a[4:0] < NUM_OPERATORS_PER_BANK;
+ 
+     pipeline_sr #(
+         .ENDING_CYCLE(PIPELINE_DELAY)
+@@ -174,18 +183,22 @@
+         .*
+     );
+ 
+-    mem_single_bank #(
++    // IC (reset): every envelope to RELEASE at maximum attenuation, the sweep before the slots' own write-back
++    mem_single_bank_reset #(
+         .DATA_WIDTH($bits(state_t)),
+         .DEPTH(NUM_OPERATORS_PER_BANK),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(RELEASE)
+     ) state_mem (
+         .clk,
+-        .wea(sample_clk_en_p[3]),
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
++        .wea(sample_clk_en_p[3] || (ss_wr && ss_eg)),
+         .reb(sample_clk_en),
+-        .addra(op_num_p[3]),
+-        .addrb(op_num),
+-        .dia({state_p3}),
++        .addra(ss_wr ? ss_a[4:0] : op_num_p[3]),
++        .addrb(ss_frz ? ss_a[4:0] : op_num),
++        .dia(ss_wr ? ss_d[12:9] : {state_p3}),
+         .dob({state_p0})
+     );
+ 
+@@ -212,21 +225,26 @@
+         .*
+     );
+ 
+-    mem_single_bank #(
++    mem_single_bank_reset #(
+         .DATA_WIDTH(ENV_WIDTH),
+         .DEPTH(NUM_OPERATORS_PER_BANK),
+         .OUTPUT_DELAY(0),
+         .DEFAULT_VALUE(SILENCE)
+     ) env_int_mem (
+         .clk,
+-        .wea(sample_clk_en_p[3]),
++        .reset('0),
++        .reset_mem(reset),
++        .reset_mem_done_pulse(),
++        .wea(sample_clk_en_p[3] || (ss_wr && ss_eg)),
+         .reb(sample_clk_en),
+-        .addra(op_num_p[3]),
+-        .addrb(op_num),
+-        .dia(env_int_new_p3),
++        .addra(ss_wr ? ss_a[4:0] : op_num_p[3]),
++        .addrb(ss_frz ? ss_a[4:0] : op_num),
++        .dia(ss_wr ? ss_d[ENV_WIDTH-1:0] : env_int_new_p3),
+         .dob(env_int_p0)
+     );
+ 
++    always_comb ss_q_eg = ss_q_es | ss_q_tr | (ss_eg ? {19'd0, state_p0, env_int_p0} : 32'd0);
++
+     /*
+      * Calculate am_val
+      */
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/host_if.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/host_if.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/host_if.sv	2026-11-26 23:19:32.677665800 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/host_if.sv	2026-11-27 03:42:58.424299100 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: address latch on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -56,7 +57,11 @@
+     output logic [REG_FILE_DATA_WIDTH-1:0] dout,
+     output opl2_reg_wr_t opl2_reg_wr = 0,
+     input wire [REG_FILE_DATA_WIDTH-1:0] status,
+-    output logic force_timer_overflow
++    output logic force_timer_overflow,
++    input wire ss_wr, // M2 state port: the address latch (word 16B)
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_hi
+ );
+     logic cs_p1_n = 1;
+     logic wr_p1_n = 1;
+@@ -120,10 +125,15 @@
+                 opl2_reg_wr.valid <= 1;
+             end
+ 
++        if (ss_wr && ss_a == 9'h16B)
++            opl2_reg_wr.address <= ss_d[7:0];
++
+         if (reset)
+             opl2_reg_wr <= 0;
+     end
+ 
++    always_comb ss_q_hi = ss_a == 9'h16B ? {24'd0, opl2_reg_wr.address} : 32'd0;
++
+     generate
+     if (INSTANTIATE_MASTER_HOST_CDC)
+         // bits do not need to be coherant, can use synchronizers
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/operator.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/operator.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/operator.sv	2026-11-26 23:19:32.666477100 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/operator.sv	2026-11-27 03:53:25.264388000 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: feedback outputs on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -76,7 +77,12 @@
+     input wire use_feedback_p1,
+     input wire [REG_FB_WIDTH-1:0] fb_p1,
+     input wire signed [OP_OUT_WIDTH-1:0] modulation_p1,
+-    output logic signed [OP_OUT_WIDTH-1:0] out_p6
++    output logic signed [OP_OUT_WIDTH-1:0] out_p6,
++    input wire ss_frz, // M2 state port: halted, write strobe, word address and data, read data
++    input wire ss_wr,
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_op
+ );
+     localparam PIPELINE_DELAY = 6;
+ 
+@@ -94,6 +100,9 @@
+     operator_t op_type_p0;
+     logic key_on_p0;
+     logic pg_reset_p2;
++    logic [31:0] ss_q_eg, ss_q_pg, ss_q_pi;
++    logic ss_fb; // words 140-151: feedback {older, newer} output of each slot
++    always_comb ss_fb = ss_a[8:5] == 4'b1010 && ss_a[4:0] < NUM_OPERATORS_PER_BANK;
+ 
+     pipeline_sr #(
+         .ENDING_CYCLE(PIPELINE_DELAY)
+@@ -171,14 +180,16 @@
+         .DEFAULT_VALUE(0)
+     ) feedback_mem (
+         .clk,
+-        .wea(sample_clk_en_p[6]),
+-        .reb(sample_clk_en),
+-        .addra(op_num_p[6]),
+-        .addrb(op_num),
+-        .dia(feedback_p6),
++        .wea(sample_clk_en_p[6] || (ss_wr && ss_fb)),
++        .reb(sample_clk_en || ss_frz),
++        .addra(ss_wr ? ss_a[4:0] : op_num_p[6]),
++        .addrb(ss_frz ? ss_a[4:0] : op_num),
++        .dia(ss_wr ? ss_d[$bits(feedback_p6)-1:0] : feedback_p6),
+         .dob(feedback_p1)
+     );
+ 
++    always_comb ss_q_op = ss_q_eg | ss_q_pg | ss_q_pi | (ss_fb ? 32'(feedback_p1) : 32'd0);
++
+     pipeline_sr #(
+         .DATA_WIDTH(OP_OUT_WIDTH*2),
+         .STARTING_CYCLE(2),
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv	2026-11-26 23:19:32.679281800 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv	2026-11-27 03:46:24.778580300 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: state port (halt, read and write of every state element) (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -57,13 +58,34 @@
+     output logic sample_valid, // clk domain: if INSTANTIATE_SAMPLE_DAC_CDC ? clk_audio : clk
+     output logic signed [DAC_OUTPUT_WIDTH-1:0] sample, // clk domain: if INSTANTIATE_SAMPLE_DAC_CDC ? clk_audio : clk
+     output logic [NUM_LEDS-1:0] led, // master clk domain
+-    output logic irq_n // clk_host domain
++    output logic irq_n, // clk_host domain
++    // M2 state port, clk domain (with clk_host = clk). Words of 32 bits:
++    //   000-0FF registers at their address, as stored (01 D5, 02, 03, 04 D6 D5 D1 D0, 08 D6, 20-35, 40-55, 60-75,
++    //           80-95, A0-A8, B0-B8 D5-D0, BD, C0-C8 D3-D0, E0-F5 D1-D0; others 0); a write acts as a register write
++    //   100-111 envelope {state[12:9], level[8:0]}, 120-131 phase accumulator, 140-151 feedback {older, newer} (per slot)
++    //   160 envelope timer, 161 {eg_state, eg_add, eg_timer_lo}, 162 tremolo {first, sample count, position},
++    //   163 vibrato counter, 164 noise, 165 {tc, hh} phase, 166/167 timer 1/2 {count[23:16], tick}, 168 {ft2, ft1},
++    //   169 sample clock (read only), 16A last sample (a write re-sends it to the DAC side), 16B address latch
++    input wire ss_halt, // halt at the next idle point of the sample clock; held until released
++    output logic ss_frozen, // halted: no sample, no timer tick; reads and writes act only now
++    input wire [8:0] ss_a,
++    input wire ss_we, // one clock per word
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q = 0 // word ss_a, 3 clocks after ss_a settles
+ );
+     logic reset;
+     logic sample_clk_en;
+     opl2_reg_wr_t opl2_reg_wr;
++    opl2_reg_wr_t host_reg_wr;
+     logic [REG_FILE_DATA_WIDTH-1:0] status;
+     logic force_timer_overflow;
++    logic ss_frz;
++    logic ss_stall;
++    logic ss_wr;
++    logic [31:0] ss_q_hi, ss_q_cd, ss_q_ch, ss_q_tm;
++
++    always_comb ss_wr = ss_we && ss_frz;
++    always_comb ss_frozen = ss_frz;
+ 
+     reset_sync reset_sync (
+         .clk,
+@@ -72,12 +94,24 @@
+     );
+ 
+     host_if host_if (
++        .opl2_reg_wr(host_reg_wr),
+         .*
+     );
+ 
++    // M2: a state write of words 000-0FF is a register write
++    always_comb begin
++        opl2_reg_wr = host_reg_wr;
++        if (ss_wr && !ss_a[8]) begin
++            opl2_reg_wr.valid = 1;
++            opl2_reg_wr.address = ss_a[7:0];
++            opl2_reg_wr.data = ss_d[7:0];
++        end
++    end
++
+     // pulse once per sample period
+     clk_div #(
+-        .CLK_DIV_COUNT(CLK_DIV_COUNT)
++        .CLK_DIV_COUNT(CLK_DIV_COUNT),
++        .SS_PHASE(CLK_DIV_COUNT/2)
+     ) sample_clk_gen (
+         .clk_en(sample_clk_en),
+         .*
+@@ -100,8 +134,13 @@
+             .*
+         );
+     else
+-        always_comb
++        always_comb begin
+             irq_n = 1;
++            ss_q_tm = 0;
++        end
+     endgenerate
++
++    always_ff @(posedge clk)
++        ss_q <= ss_q_hi | ss_q_cd | ss_q_ch | ss_q_tm;
+ endmodule
+ `default_nettype wire
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/phase_generator.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/phase_generator.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/phase_generator.sv	2026-11-26 23:19:32.680287700 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/phase_generator.sv	2026-11-27 03:45:44.644165300 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: phase accumulators on the state port (PLAN 7.8 M2)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: on key-on the phase is set and advanced in the same sample (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -58,7 +59,12 @@
+     input wire pg_reset_p2,
+     input wire [OP_OUT_WIDTH-1:0] modulation_p1,
+     input var operator_t op_type_p0,
+-    output logic signed [OP_OUT_WIDTH-1:0] out_p6 = 0
++    output logic signed [OP_OUT_WIDTH-1:0] out_p6 = 0,
++    input wire ss_frz, // M2 state port: halted, write strobe, word address and data, read data
++    input wire ss_wr,
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_pg
+ );
+     localparam LOG_SIN_OUT_WIDTH = 12;
+     localparam EXP_OUT_WIDTH = 10;
+@@ -85,6 +91,9 @@
+     logic [EXP_OUT_WIDTH-1:0] exp_out_p5;
+     logic [OP_OUT_WIDTH-1:0] exp_out_post_level_p5;
+     logic [OP_OUT_WIDTH-1:0] neg_p5 = 0;
++    logic [31:0] ss_q_rp;
++    logic ss_ph; // words 120-131: phase accumulator of each slot
++    always_comb ss_ph = ss_a[8:5] == 4'b1001 && ss_a[4:0] < NUM_OPERATORS_PER_BANK;
+ 
+     pipeline_sr #(
+         .ENDING_CYCLE(PIPELINE_DELAY)
+@@ -148,14 +157,16 @@
+         .DEFAULT_VALUE(0)
+     ) phase_acc_mem (
+         .clk,
+-        .wea(sample_clk_en_p[3]),
+-        .reb(sample_clk_en),
+-        .addra(op_num_p[3]),
+-        .addrb(op_num),
+-        .dia(phase_acc_p3),
++        .wea(sample_clk_en_p[3] || (ss_wr && ss_ph)),
++        .reb(sample_clk_en || ss_frz),
++        .addra(ss_wr ? ss_a[4:0] : op_num_p[3]),
++        .addrb(ss_frz ? ss_a[4:0] : op_num),
++        .dia(ss_wr ? ss_d[PHASE_ACC_WIDTH-1:0] : phase_acc_p3),
+         .dob(phase_acc_p2)
+     );
+ 
++    always_comb ss_q_pg = ss_q_rp | (ss_ph ? 32'(phase_acc_p2) : 32'd0);
++
+     /*
+      * Phase Accumulator. Modulation and rhythm get added to the final phase but not
+      * back into the accumulator.
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/timer.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/timer.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/timer.sv	2026-11-26 23:19:32.673834500 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/timer.sv	2026-11-27 03:42:27.298377200 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: no tick while halted, count and tick counter on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -51,6 +52,10 @@
+     input wire reset,
+     input wire [REG_TIMER_WIDTH-1:0] timer_reg,
+     input wire start_timer,
++    input wire ss_stall, // M2: halted (no tick)
++    input wire ss_wt, // M2: state write of {count, tick counter}
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_t, // M2: {count[23:16], tick counter}
+     output logic timer_overflow_pulse = 0
+ );
+     localparam int TICK_TIMER_COUNT_VALUE = CLK_FREQ*TIMER_TICK_INTERVAL;
+@@ -74,16 +79,19 @@
+         .edge_detected(start_timer_set_pulse)
+     );
+ 
+-    always_comb tick_pulse = tick_counter == TICK_TIMER_COUNT_VALUE - 1;
++    always_comb tick_pulse = tick_counter == TICK_TIMER_COUNT_VALUE - 1 && !ss_stall;
+ 
+     always_ff @(posedge clk) begin
+         if (start_timer) begin
+             if (tick_pulse || start_timer_set_pulse)
+                 tick_counter <= 0;
+-            else
++            else if (!ss_stall)
+                 tick_counter <= tick_counter + 1;
+         end
+ 
++        if (ss_wt)
++            tick_counter <= ss_d[$bits(tick_counter)-1:0];
++
+         if (reset)
+             tick_counter <= 0;
+     end
+@@ -101,10 +109,15 @@
+                 timer <= timer + 1;
+         end
+ 
++        if (ss_wt)
++            timer <= ss_d[23:16];
++
+         if (reset)
+             timer <= 0;
+     end
+ 
++    always_comb ss_t = {8'd0, timer, 16'(tick_counter)};
++
+     always_ff @(posedge clk)
+         timer_overflow_pulse <= (timer == 2**REG_TIMER_WIDTH - 1) && tick_pulse;
+ 
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/timers.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/timers.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/timers.sv	2026-11-26 23:19:32.666980300 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/timers.sv	2026-11-27 03:42:44.591497100 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: 04 with D7 = 1 keeps D0-D6; timers on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -50,7 +51,12 @@
+     input var opl2_reg_wr_t opl2_reg_wr,
+     output logic irq_n = 0,
+     output logic [REG_FILE_DATA_WIDTH-1:0] status,
+-    input wire force_timer_overflow // comes from trick_sw_detection logic
++    input wire force_timer_overflow, // comes from trick_sw_detection logic
++    input wire ss_stall, // M2 state port: halted, write strobe, word address and data, read data
++    input wire ss_wr,
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_tm
+ );
+     logic [REG_TIMER_WIDTH-1:0] timer1 = 0;
+     logic [REG_TIMER_WIDTH-1:0] timer2 = 0;
+@@ -65,6 +71,7 @@
+     logic ft2 = 0;
+     logic irq;
+     logic irq_n_pre_synced;
++    logic [31:0] ss_t1, ss_t2;
+ 
+     always_ff @(posedge clk) begin
+         irq_rst <= 0; // irq_rst gets pulsed, does not stay high
+@@ -78,10 +85,12 @@
+ 
+             if (opl2_reg_wr.address == 4) begin
+                 irq_rst <= opl2_reg_wr.data[7];
+-                mt1 <= opl2_reg_wr.data[6];
+-                mt2 <= opl2_reg_wr.data[5];
+-                st2 <= opl2_reg_wr.data[1];
+-                st1 <= opl2_reg_wr.data[0];
++                if (!opl2_reg_wr.data[7]) begin // D7 (IRQ RESET) = 1: D0-D6 ignored (manual p.12)
++                    mt1 <= opl2_reg_wr.data[6];
++                    mt2 <= opl2_reg_wr.data[5];
++                    st2 <= opl2_reg_wr.data[1];
++                    st1 <= opl2_reg_wr.data[0];
++                end
+             end
+         end
+ 
+@@ -102,6 +111,10 @@
+         .reset,
+         .timer_reg(timer1),
+         .start_timer(st1),
++        .ss_stall,
++        .ss_wt(ss_wr && ss_a == 9'h166),
++        .ss_d,
++        .ss_t(ss_t1),
+         .timer_overflow_pulse(timer1_overflow_pulse)
+     );
+ 
+@@ -112,6 +125,10 @@
+         .reset,
+         .timer_reg(timer2),
+         .start_timer(st2),
++        .ss_stall,
++        .ss_wt(ss_wr && ss_a == 9'h167),
++        .ss_d,
++        .ss_t(ss_t2),
+         .timer_overflow_pulse(timer2_overflow_pulse)
+     );
+ 
+@@ -122,6 +139,11 @@
+         if (timer2_overflow_pulse && !mt2)
+             ft2 <= 1;
+ 
++        if (ss_wr && ss_a == 9'h168) begin
++            ft1 <= ss_d[0];
++            ft2 <= ss_d[1];
++        end
++
+         if (reset || irq_rst) begin
+             ft1 <= 0;
+             ft2 <= 0;
+@@ -144,6 +166,17 @@
+         always_comb irq_n = irq_n_pre_synced;
+     endgenerate
+ 
++    always_comb
++        unique case (ss_a)
++        9'h002:  ss_q_tm = {24'd0, timer1};
++        9'h003:  ss_q_tm = {24'd0, timer2};
++        9'h004:  ss_q_tm = {25'd0, mt1, mt2, 3'd0, st2, st1};
++        9'h166:  ss_q_tm = ss_t1;
++        9'h167:  ss_q_tm = ss_t2;
++        9'h168:  ss_q_tm = {30'd0, ft2, ft1};
++        default: ss_q_tm = 32'd0;
++        endcase
++
+     always_comb begin
+         status = 0;
+         status[7] = irq;
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/tremolo.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/tremolo.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/tremolo.sv	2026-11-26 23:19:32.684280100 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/tremolo.sv	2026-11-27 03:45:24.763341000 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: tremolo counters on the state port (PLAN 7.8 M2)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: tremolo rewritten to the reference timing (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -50,7 +51,11 @@
+     input wire sample_clk_en,
+     input wire [OP_NUM_WIDTH-1:0] op_num,
+     input wire dam, // depth of tremolo
+-    output logic [AM_VAL_WIDTH-1:0] am_val_p2 = 0
++    output logic [AM_VAL_WIDTH-1:0] am_val_p2 = 0,
++    input wire ss_wr, // M2 state port: word 162 {first_sample, sample_cnt, tremolo_pos}
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_tr
+ );
+     localparam TREMOLO_POSITIONS = 210;       // positions per cycle
+     localparam TREMOLO_SAMPLES_PER_POS = 64;  // samples per position
+@@ -72,6 +77,10 @@
+             if (sample_cnt == TREMOLO_SAMPLES_PER_POS - 1 && !first_sample)
+                 tremolo_pos <= tremolo_pos == TREMOLO_POSITIONS - 1 ? 0 : tremolo_pos + 1;
+         end
++        else if (ss_wr && ss_a == 9'h162)
++            {first_sample, sample_cnt, tremolo_pos} <= ss_d[$clog2(TREMOLO_SAMPLES_PER_POS)+$clog2(TREMOLO_POSITIONS):0];
++
++    always_comb ss_q_tr = ss_a == 9'h162 ? 32'({first_sample, sample_cnt, tremolo_pos}) : 32'd0;
+ 
+     always_comb folded_p1 = tremolo_pos < TREMOLO_POSITIONS/2 ? tremolo_pos : TREMOLO_POSITIONS - tremolo_pos;
+ 
+diff -ru --strip-trailing-cr src_pM1/rtl/opl2_fpga_MiSTer/src/vibrato.sv src_pM2_opl/rtl/opl2_fpga_MiSTer/src/vibrato.sv
+--- src_pM1/rtl/opl2_fpga_MiSTer/src/vibrato.sv	2026-11-26 23:19:32.677665800 -0600
++++ src_pM2_opl/rtl/opl2_fpga_MiSTer/src/vibrato.sv	2026-11-27 03:46:02.590645300 -0600
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: vibrato counter on the state port (PLAN 7.8 M2)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: vibrato rewritten to the chip rule (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -52,7 +53,11 @@
+     input wire [OP_NUM_WIDTH-1:0] op_num,
+     input wire [REG_FNUM_WIDTH-1:0] fnum,
+     input wire dvb,
+-    output logic signed [VIB_VAL_WIDTH:0] vib_val_p0
++    output logic signed [VIB_VAL_WIDTH:0] vib_val_p0,
++    input wire ss_wr, // M2 state port: word 163 vibrato_index
++    input wire [8:0] ss_a,
++    input wire [31:0] ss_d,
++    output logic [31:0] ss_q_pi
+ );
+     localparam VIBRATO_INDEX_WIDTH = 13;
+ 
+@@ -68,6 +73,10 @@
+     always_ff @(posedge clk)
+         if (sample_clk_en && op_num == 0)
+             vibrato_index <= vibrato_index + 1;
++        else if (ss_wr && ss_a == 9'h163)
++            vibrato_index <= ss_d[VIBRATO_INDEX_WIDTH-1:0];
++
++    always_comb ss_q_pi = ss_a == 9'h163 ? 32'(vibrato_index) : 32'd0;
+ 
+     // operator 0 is evaluated in the cycle of its own pulse: give it the value the counter is about to take
+     always_comb vibrato_index_now = (sample_clk_en && op_num == 0) ? vibrato_index + 1'b1 : vibrato_index;

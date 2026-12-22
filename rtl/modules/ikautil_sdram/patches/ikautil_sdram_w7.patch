@@ -1,0 +1,189 @@
+diff --git a/rtl/modules/ikautil_sdram/ikautil_sdram.sv b/rtl/modules/ikautil_sdram/ikautil_sdram.sv
+index 1374fb7..ad506df 100644
+--- a/rtl/modules/ikautil_sdram/ikautil_sdram.sv
++++ b/rtl/modules/ikautil_sdram/ikautil_sdram.sv
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ // From ika-musume/ikautil_SDRAM e56e3b4 src/ikautil_sdram.sv lines 1-877, Raki (ika-musume), BSD-2-Clause.
+-// Unmodified.
++// Modified: W7_LA, the issue stage's inputs from exact lookahead registers in t2_sdram_la, 0 = upstream (W7); see patches/ikautil_sdram_w7.patch.
+ /*
+     ikautil_sdram - multi-port scheduled SDRAM controller for MiSTer 128MB module
+     (2x AS4C32M16SB-7 sharing one bus; CS_n is a chip address bit: 0=chip0, 1=chip1)
+@@ -75,6 +75,7 @@ module ikautil_sdram #(
+     parameter integer RFSHCNT    = 9,       //refresh commands queued per i_RFSH edge (per chip)
+     parameter integer BL0        = 4,       //chip0 MRS burst length; must match ucode (--bl0)
+     parameter integer BL1        = 1,       //chip1 MRS burst length; must match ucode (--bl1)
++    parameter integer W7_LA      = 0,       //W7: 1 = issue-stage inputs from t2_sdram_la's exact lookahead registers
+ 
+     parameter         SLOT0_EN = 1, SLOT1_EN = 1, SLOT2_EN  = 1, SLOT3_EN  = 1,
+                       SLOT4_EN = 1, SLOT5_EN = 1, SLOT6_EN  = 1, SLOT7_EN  = 1,
+@@ -346,11 +347,30 @@ reg  [3:0]  bk_ras  [0:7];   //ACT->PRE
+ reg  [3:0]  bk_rp   [0:7];   //PRE->ACT
+ reg  [3:0]  bk_wr   [0:7];   //last write beat->PRE
+ 
++//W7: the lookahead registers' values (t2_sdram_la, instanced after the grant); unused when W7_LA = 0
++/* verilator lint_off UNDRIVEN */
++/* verilator lint_off UNUSEDSIGNAL */
++wire [NUNIT-1:0][17:0] la_u_word;
++wire [1:0][3:0]        la_inh_chip;
++wire                   la_inh_cmd, la_all_closed, la_pl_m, la_rfsh_busy;
++wire [7:0]             la_can_act, la_can_pre;
++wire [NSLOT-1:0][1:0]  la_hit;
++wire [1:0]             la_ref_act;
++wire [12:0]            la_gr_row;
++wire [9:0]             la_gr_col;
++/* verilator lint_on UNUSEDSIGNAL */
++/* verilator lint_on UNDRIVEN */
++
+ wire [7:0] bk_can_act, bk_can_pre;
+ genvar gb;
+ generate for (gb = 0; gb < 8; gb = gb + 1) begin : g_bkguard
++    if (W7_LA == 0) begin : g_up
+     assign bk_can_act[gb] = ~bk_open[gb] && bk_ops[gb] == 2'd0 && bk_rc[gb] == 4'd0 && bk_rp[gb] == 4'd0;
+     assign bk_can_pre[gb] =  bk_open[gb] && bk_ops[gb] == 2'd0 && bk_ras[gb] == 4'd0 && bk_wr[gb] == 4'd0;
++    end else begin : g_w7
++    assign bk_can_act[gb] = la_can_act[gb];
++    assign bk_can_pre[gb] = la_can_pre[gb];
++    end
+ end endgenerate
+ 
+ 
+@@ -373,14 +393,19 @@ reg  [3:0]      u_beats [0:NUNIT-1];
+ wire [17:0] u_word [0:NUNIT-1];
+ generate for (gb = 0; gb < NUNIT; gb = gb + 1) begin : g_uword
+     wire [8:0] uaddr = {u_chip[gb], u_type[gb], u_rw[gb], u_ctr[gb]};
++    if (W7_LA == 0) begin : g_up
+     assign u_word[gb] = !u_busy[gb] ? 18'd0 :
+                         (DQM_SHARED != 0) ? UCODE_SHR[uaddr] : UCODE_DED[uaddr];
++    end else begin : g_w7
++    assign u_word[gb] = la_u_word[gb];
++    end
+ end endgenerate
+ 
+ //merged inhibit vectors per candidate chip: {actW, actR, colW, colR}
+ reg [3:0] inh_chip [0:1];
+ reg       inh_cmd;
+ integer mi;
++generate if (W7_LA == 0) begin : g_inh_up
+ always @(*) begin
+     inh_chip[0] = 4'd0; inh_chip[1] = 4'd0; inh_cmd = 1'b0;
+     for (mi = 0; mi < NUNIT; mi = mi + 1) begin
+@@ -389,6 +414,11 @@ always @(*) begin
+         inh_cmd     = inh_cmd | `UC_INHCMD(u_word[mi]);
+     end
+ end
++end else begin : g_inh_w7
++always @(*) begin
++    inh_chip[0] = la_inh_chip[0]; inh_chip[1] = la_inh_chip[1]; inh_cmd = la_inh_cmd;
++end
++end endgenerate
+ 
+ wire [NUNIT-1:0] u_idle;
+ generate for (gb = 0; gb < NUNIT; gb = gb + 1) begin : g_uidle
+@@ -398,8 +428,8 @@ wire       unit_free = |u_idle;
+ wire [1:0] free_unit = u_idle[0] ? 2'd0 : u_idle[1] ? 2'd1 : 2'd2;
+ 
+ //per-chip: refresh in progress (blocks back-to-back REF, tRFC per chip)
+-wire ref_act_c0 = (u_busy[0] && u_type[0]==2'd2 && !u_chip[0]) || (u_busy[1] && u_type[1]==2'd2 && !u_chip[1]) || (u_busy[2] && u_type[2]==2'd2 && !u_chip[2]);
+-wire ref_act_c1 = (u_busy[0] && u_type[0]==2'd2 &&  u_chip[0]) || (u_busy[1] && u_type[1]==2'd2 &&  u_chip[1]) || (u_busy[2] && u_type[2]==2'd2 &&  u_chip[2]);
++wire ref_act_c0 = (W7_LA != 0) ? la_ref_act[0] : (u_busy[0] && u_type[0]==2'd2 && !u_chip[0]) || (u_busy[1] && u_type[1]==2'd2 && !u_chip[1]) || (u_busy[2] && u_type[2]==2'd2 && !u_chip[2]);
++wire ref_act_c1 = (W7_LA != 0) ? la_ref_act[1] : (u_busy[0] && u_type[0]==2'd2 &&  u_chip[0]) || (u_busy[1] && u_type[1]==2'd2 &&  u_chip[1]) || (u_busy[2] && u_type[2]==2'd2 &&  u_chip[2]);
+ 
+ 
+ //
+@@ -409,9 +439,9 @@ wire ref_act_c1 = (u_busy[0] && u_type[0]==2'd2 &&  u_chip[0]) || (u_busy[1] &&
+ reg  [7:0] rfsh_debt;   //counts single-chip refreshes remaining (2x RFSHCNT per trigger)
+ reg        rfsh_chip;
+ reg        rfsh_z;
+-wire       rfsh_busy = rfsh_debt != 8'd0;
++wire       rfsh_busy = (W7_LA != 0) ? la_rfsh_busy : rfsh_debt != 8'd0;
+ 
+-wire       rfsh_all_closed = rfsh_chip ? (bk_open[7:4] == 4'd0 && bk_ops[4]==0 && bk_ops[5]==0 && bk_ops[6]==0 && bk_ops[7]==0
++wire       rfsh_all_closed = (W7_LA != 0) ? la_all_closed : rfsh_chip ? (bk_open[7:4] == 4'd0 && bk_ops[4]==0 && bk_ops[5]==0 && bk_ops[6]==0 && bk_ops[7]==0
+                                           && bk_rp[4]==0 && bk_rp[5]==0 && bk_rp[6]==0 && bk_rp[7]==0)
+                                        : (bk_open[3:0] == 4'd0 && bk_ops[0]==0 && bk_ops[1]==0 && bk_ops[2]==0 && bk_ops[3]==0
+                                           && bk_rp[0]==0 && bk_rp[1]==0 && bk_rp[2]==0 && bk_rp[3]==0);
+@@ -444,8 +474,8 @@ generate for (gc = 0; gc < NSLOT; gc = gc + 1) begin : g_cand
+     wire [2:0]  b0 = SLOT_BANKS[gc];
+     wire [2:0]  b1 = SLOT_BANKS[gc] ^ 3'b001;            //mirror pair partner (ROM slots only)
+     wire [12:0] row = req_addr[gc][22:10];
+-    wire        m0 = bk_open[b0] && bk_row[b0] == row;
+-    wire        m1 = slot_rom[gc] && bk_open[b1] && bk_row[b1] == row;
++    wire        m0 = (W7_LA != 0) ? la_hit[gc][0] : bk_open[b0] && bk_row[b0] == row;
++    wire        m1 = (W7_LA != 0) ? la_hit[gc][1] : slot_rom[gc] && bk_open[b1] && bk_row[b1] == row;
+     wire        rw = pend_wr[gc];
+ 
+     //bank & class selection: open-row hit > activate a closed bank > relatch
+@@ -471,7 +501,7 @@ end endgenerate
+ 
+ //preload candidate: explicit bank from the full address, otherwise identical
+ wire        pl_rw      = pend_wr[PLIDX];
+-wire        pl_m       = bk_open[pl_bank] && bk_row[pl_bank] == req_addr[PLIDX][22:10];
++wire        pl_m       = (W7_LA != 0) ? la_pl_m : bk_open[pl_bank] && bk_row[pl_bank] == req_addr[PLIDX][22:10];
+ wire        pl_sel_col = pl_m;
+ wire        pl_sel_act = !pl_m && bk_can_act[pl_bank];
+ wire        pl_sel_pre = !pl_m && !pl_sel_act && bk_can_pre[pl_bank];
+@@ -515,6 +545,42 @@ always @(*) begin
+     end
+ end
+ 
++//W7: the lookahead registers (rtl/platform/t2_sdram_la.sv)
++generate if (W7_LA != 0) begin : g_w7_la
++    t2_sdram_la #(
++        .DQM_SHARED(DQM_SHARED), .RFSHCNT(RFSHCNT), .SLOT_ENS(SLOT_ENS),
++        .SLOT_BANKS({SLOT11_BANK, SLOT10_BANK, SLOT9_BANK, SLOT8_BANK, SLOT7_BANK, SLOT6_BANK,
++                     SLOT5_BANK, SLOT4_BANK, SLOT3_BANK, SLOT2_BANK, SLOT1_BANK, SLOT0_BANK}),
++        .SLOT_SAS({SLOT11_SA, SLOT10_SA, SLOT9_SA, SLOT8_SA, SLOT7_SA, SLOT6_SA,
++                   SLOT5_SA, SLOT4_SA, SLOT3_SA, SLOT2_SA, SLOT1_SA, SLOT0_SA})
++    ) u_la (
++        .i_CLK(i_CLK), .i_RST_n(i_RST_n), .init_done(o_INIT_DONE),
++        .u_busy({u_busy[2], u_busy[1], u_busy[0]}), .u_ctr({u_ctr[2], u_ctr[1], u_ctr[0]}),
++        .u_chip({u_chip[2], u_chip[1], u_chip[0]}), .u_type({u_type[2], u_type[1], u_type[0]}),
++        .u_rw({u_rw[2], u_rw[1], u_rw[0]}), .u_bank({u_bank[2], u_bank[1], u_bank[0]}), .free_unit(free_unit),
++        .gr_valid(gr_valid), .gr_class(gr_class), .gr_bank(gr_bank), .gr_slot(gr_slot), .c_valid(c_valid),
++        .c_class({c_class[11], c_class[10], c_class[9], c_class[8], c_class[7], c_class[6],
++                  c_class[5], c_class[4], c_class[3], c_class[2], c_class[1], c_class[0]}),
++        .c_bank({c_bank[11], c_bank[10], c_bank[9], c_bank[8], c_bank[7], c_bank[6],
++                 c_bank[5], c_bank[4], c_bank[3], c_bank[2], c_bank[1], c_bank[0]}),
++        .pl_valid(pl_valid), .pl_class(pl_class), .pl_bank(pl_bank),
++        .bk_open(bk_open),
++        .bk_row({bk_row[7], bk_row[6], bk_row[5], bk_row[4], bk_row[3], bk_row[2], bk_row[1], bk_row[0]}),
++        .bk_ops({bk_ops[7], bk_ops[6], bk_ops[5], bk_ops[4], bk_ops[3], bk_ops[2], bk_ops[1], bk_ops[0]}),
++        .bk_rc({bk_rc[7], bk_rc[6], bk_rc[5], bk_rc[4], bk_rc[3], bk_rc[2], bk_rc[1], bk_rc[0]}),
++        .bk_ras({bk_ras[7], bk_ras[6], bk_ras[5], bk_ras[4], bk_ras[3], bk_ras[2], bk_ras[1], bk_ras[0]}),
++        .bk_rp({bk_rp[7], bk_rp[6], bk_rp[5], bk_rp[4], bk_rp[3], bk_rp[2], bk_rp[1], bk_rp[0]}),
++        .bk_wr({bk_wr[7], bk_wr[6], bk_wr[5], bk_wr[4], bk_wr[3], bk_wr[2], bk_wr[1], bk_wr[0]}),
++        .pending(pending),
++        .req_addr({req_addr[12], req_addr[11], req_addr[10], req_addr[9], req_addr[8], req_addr[7], req_addr[6],
++                   req_addr[5], req_addr[4], req_addr[3], req_addr[2], req_addr[1], req_addr[0]}),
++        .a_in({a_in[11], a_in[10], a_in[9], a_in[8], a_in[7], a_in[6], a_in[5], a_in[4], a_in[3], a_in[2], a_in[1], a_in[0]}),
++        .pl_a_in(i_PRELOAD_A[25:10]), .rfsh_edge(i_RFSH & ~rfsh_z), .rfsh_debt(rfsh_debt), .rfsh_chip(rfsh_chip),
++        .u_word(la_u_word), .inh_chip(la_inh_chip), .inh_cmd(la_inh_cmd), .can_act(la_can_act), .can_pre(la_can_pre),
++        .all_closed(la_all_closed), .hit(la_hit), .pl_m(la_pl_m), .rfsh_busy(la_rfsh_busy), .ref_act(la_ref_act),
++        .gr_row(la_gr_row), .gr_col(la_gr_col));
++end endgenerate
++
+ //registered PRE micro-op (uniform 2-stage pipe with the op units)
+ reg        pre_pend;
+ reg  [2:0] pre_bank_r;
+@@ -563,8 +629,8 @@ always @(posedge i_CLK) begin
+                     u_type[free_unit] <= {1'b0, gr_class[1]};   //0 col, 1 act
+                     u_rw[free_unit]   <= gr_class[0];
+                     u_bank[free_unit] <= gr_bank;
+-                    u_row[free_unit]  <= req_addr[gr_slot][22:10];
+-                    u_col[free_unit]  <= req_addr[gr_slot][9:0];
++                    u_row[free_unit]  <= (W7_LA != 0) ? la_gr_row : req_addr[gr_slot][22:10];
++                    u_col[free_unit]  <= (W7_LA != 0) ? la_gr_col : req_addr[gr_slot][9:0];
+                     u_slot[free_unit] <= gr_slot;
+                     u_beats[free_unit]<= slot_beats[gr_slot];
+                     in_flight[gr_slot] <= 1'b1;
+@@ -623,7 +689,7 @@ always @(posedge i_CLK) begin
+                 default: begin
+                     if (gr_class[1]) begin  //act
+                         bk_open[gr_bank] <= 1'b1;
+-                        bk_row[gr_bank]  <= req_addr[gr_slot][22:10];
++                        bk_row[gr_bank]  <= (W7_LA != 0) ? la_gr_row : req_addr[gr_slot][22:10];
+                         bk_rc[gr_bank]   <= 4'(UC_tRC);
+                         bk_ras[gr_bank]  <= 4'(UC_tRAS);
+                     end

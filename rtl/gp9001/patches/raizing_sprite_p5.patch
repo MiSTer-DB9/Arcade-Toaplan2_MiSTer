@@ -1,0 +1,32 @@
+--- a/rtl/gp9001/rz/raizing_sprite.sv
++++ b/rtl/gp9001/rz/raizing_sprite.sv
+@@ -1,5 +1,5 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/video/raizing_sprite.sv lines 1-1230, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: per-line observation outputs (P5); see patches/raizing_sprite_p5.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // GP9001 sprite-row producer.
+ 
+@@ -1038,7 +1038,9 @@
+     output wire idle,
+     output logic [14:0] pixel,
+     output logic deadline_miss,row_skipped,
+-    output wire fault
++    output wire fault,
++    // P5: one-clock pulses per line: late (sets deadline_miss), skipped (sets row_skipped), done (a good line)
++    output wire obs_late,obs_skip,obs_done
+ );
+     typedef enum logic [2:0] {WAIT_LINE,ACQUIRE,OFFER,RENDER,RELEASE_VIEW} phase_t;
+     phase_t phase;
+@@ -1118,6 +1120,11 @@
+         else if(pixel_ce && active)pixel<=display_valid ? scan_pixel : 15'd0;
+     end
+ 
++    // P5: the conditions of the line-state block below, as pulses.
++    assign obs_late=!rst && publish &&
++        ((phase==ACQUIRE && gp_job_valid) || phase==OFFER || (phase==RENDER && !done_valid));
++    assign obs_skip=!rst && start_edge && !drain && !idle;
++    assign obs_done=!rst && phase==RENDER && done_valid && good_done;
+     always @(posedge clk) begin
+         if(rst) begin
+             phase<=WAIT_LINE;was_active<=0;expired<=0;line_complete<=0;display_valid<=0;display_bank<=0;

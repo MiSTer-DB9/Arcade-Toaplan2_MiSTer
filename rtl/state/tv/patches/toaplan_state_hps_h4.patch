@@ -1,0 +1,28 @@
+--- toaplan_state_hps.sv
++++ toaplan_state_hps.sv
+@@ -3,7 +3,8 @@
+ // through, and an answer for every request: busy, cancelled, each refusal and failure (H1); see
+ // patches/toaplan_state_hps_h1.patch. The file's debug read-back passed through (H2); see patches/toaplan_state_hps_h2.patch.
+ // A game reset cancels the file's operation, a load's timeout reported as a load's, and the slot advanced after a save
+-// completes (H3); see patches/toaplan_state_hps_h3.patch.
++// completes (H3); see patches/toaplan_state_hps_h3.patch. A failure before any live write reported to the halt (H4); see
++// patches/toaplan_state_hps_h4.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_hps #(parameter integer READBACK = 0) (
+     input  logic clk, rst, media_ready, inhibit,
+@@ -20,6 +21,7 @@ module toaplan_state_hps #(parameter integer READBACK = 0) (
+     input  logic halt_ready,                // every owner held, acknowledged and quiesced
+     output logic halt_release,              // the transfer is over (one clock)
+     output logic halt_fail,                 // a failure after the first live write (one clock): the board-reset path
++    output logic halt_untouched,            // H4: a failure before any live write (one clock): released at its own positions
+     input  logic halt_abort,                // the halt gave up (one clock): a board reset, or released untouched
+     input  logic [18:0] stream_words,
+     input  logic [31:0] game_id,
+@@ -54,6 +56,7 @@ module toaplan_state_hps #(parameter integer READBACK = 0) (
+     assign halt_load = file_load;
+     assign halt_release = file_done;
+     assign halt_fail = file_failed && fail_live;
++    assign halt_untouched = file_failed && !fail_live;   // H4: a paused board redraws instead of staying black
+ 
+     toaplan_state_controls controls (
+         .clk(clk),.reset(rst),.available(media_ready && !claim),.advance(file_done && !request_load),

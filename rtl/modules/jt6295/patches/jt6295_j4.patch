@@ -1,0 +1,188 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index 5a67311..db94cea 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -45,6 +45,7 @@ parameter SAMPLE=0;   // 0 = output 48 kHz at sample pin
+                       // 1 = output actual sample rate (set by SS pin and internal interpolator)
+ parameter RST_ALL=1;  // 1 = reset clears every register
+ parameter INCL_STOP=1; // 1 = the stop byte's low nibble plays
++parameter TRX_RESTART=1; // 1 = per-voice stops, a start to a busy voice ignored, a replaced voice restarts clean
+ 
+ wire        cen_sr;  // sampling rate
+ wire        cen_sr4, cen_sr4b; // 4x sampling rate
+@@ -52,7 +53,7 @@ wire        cen_sr32, // 32x sampling rate
+             cen_48k,  // 48 kHz
+             cen_eff;  // effective sound sampling rate after optional interpolator
+ 
+-wire [ 3:0] busy, ack, start, stop;
++wire [ 3:0] busy, ack, start, stop, stop_ack;
+ wire [17:0] start_addr, stop_addr ,
+             ch_addr;
+ wire [ 9:0] ctrl_addr;
+@@ -101,7 +102,7 @@ jt6295_rom #(.RST_ALL(RST_ALL)) u_rom(
+ 
+ // CPU interface
+ 
+-jt6295_ctrl #(.RST_ALL(RST_ALL)) u_ctrl(
++jt6295_ctrl #(.RST_ALL(RST_ALL), .TRX_RESTART(TRX_RESTART)) u_ctrl(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen1       ( cen_sr        ),
+@@ -123,10 +124,11 @@ jt6295_ctrl #(.RST_ALL(RST_ALL)) u_ctrl(
+     .stop       ( stop          ),
+     .busy       ( busy          ),
+     .ack        ( ack           ),
++    .stop_ack   ( stop_ack      ),
+     .zero       ( zero          )
+ );
+ 
+-jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP)) u_serial(
++jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP), .TRX_RESTART(TRX_RESTART)) u_serial(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen        ( cen_sr        ),
+@@ -139,6 +141,7 @@ jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP)) u_serial(
+     .stop       ( stop          ),
+     .busy       ( busy          ),
+     .ack        ( ack           ),
++    .stop_ack   ( stop_ack      ),
+     .zero       ( zero          ),
+     // ADPCM data feed
+     .rom_addr   ( ch_addr       ),
+diff --git a/rtl/modules/jt6295/hdl/jt6295_ctrl.v b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+index 5617b85..56a4be4 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_ctrl.v
++++ b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_ctrl #(parameter RST_ALL=1)(
++module jt6295_ctrl #(parameter RST_ALL=1, TRX_RESTART=1)(
+     input                  rst,
+     input                  clk,
+     input                  cen4,
+@@ -41,6 +41,7 @@ module jt6295_ctrl #(parameter RST_ALL=1)(
+     output reg [ 3:0]      stop,
+     input      [ 3:0]      busy,
+     input      [ 3:0]      ack,
++    input      [ 3:0]      stop_ack,
+     input                  zero
+ );
+ 
+@@ -91,7 +92,10 @@ always @(posedge clk) begin
+         phrase   <= 7'd0;
+         new_att  <= 0;
+     end else begin
+-        if( cen4 ) begin
++        // TRX_RESTART: a stop stays pending until its own voice takes it
++        if( TRX_RESTART ) begin
++            stop <= stop & ~stop_ack;
++        end else if( cen4 ) begin
+             stop <= stop & busy;
+         end
+         if( push ) pull <= 1'b0;
+@@ -105,9 +109,9 @@ always @(posedge clk) begin
+             else if( din[7] ) begin // channel start
+                 phrase <= din[6:0];
+                 cmd    <= 1'b1; // wait for second byte
+-                stop   <= 4'd0;
++                if( !TRX_RESTART ) stop <= 4'd0;
+             end else begin // stop data
+-                stop   <= din[6:3];
++                stop   <= TRX_RESTART ? ((stop & ~stop_ack) | din[6:3]) : din[6:3];
+             end
+         end
+     end
+diff --git a/rtl/modules/jt6295/hdl/jt6295_serial.v b/rtl/modules/jt6295/hdl/jt6295_serial.v
+index c294773..b037e1b 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_serial.v
++++ b/rtl/modules/jt6295/hdl/jt6295_serial.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1)(
++module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1, TRX_RESTART=1)(
+     input               rst,
+     input               clk,
+     input               cen,
+@@ -32,6 +32,7 @@ module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1)(
+     input      [ 3:0]   stop,
+     output reg [ 3:0]   busy,
+     output reg [ 3:0]   ack,
++    output reg [ 3:0]   stop_ack,
+     output              zero,
+     // ADPCM data feed    
+     output     [17:0]   rom_addr,
+@@ -48,7 +49,7 @@ reg  [ 3:0] ch;
+ wire [ 3:0] att_in, att_out;
+ wire [18:0] cnt, cnt_next, cnt_in;
+ wire [17:0] ch_end, stop_in, stop_out;
+-wire        update;
++wire        update, accept_start;
+ wire        over, busy_in, busy_out, cont;
+ reg         up_start, up_stop;
+ 
+@@ -77,15 +78,21 @@ reg [17:0] cnt0, cnt1, cnt2, cnt3;
+ always @(posedge clk, posedge rst ) begin
+     if( rst ) begin
+         busy <= 4'd0;
++        stop_ack <= 4'd0;
+         if( RST_ALL ) ack <= 4'd0;
+     end else begin
+-        case( ch )
+-            4'b0001: busy[0] <= busy_in;
+-            4'b0010: busy[1] <= busy_in;
+-            4'b0100: busy[2] <= busy_in;
+-            4'b1000: busy[3] <= busy_in;
+-            default: busy    <= 4'd0;
+-        endcase
++        // TRX_RESTART: busy changes on the edge that commits the voice
++        if( !TRX_RESTART || cen4 ) begin
++            case( ch )
++                4'b0001: busy[0] <= busy_in;
++                4'b0010: busy[1] <= busy_in;
++                4'b0100: busy[2] <= busy_in;
++                4'b1000: busy[3] <= busy_in;
++                default: busy    <= 4'd0;
++            endcase
++        end
++        stop_ack <= 4'd0;
++        if( TRX_RESTART && cen4 && up_stop ) stop_ack <= ch;
+         if( cen4 ) begin
+             case( ch )
+                 4'b0001: ack <= up_start ? ch : 4'b0;
+@@ -108,14 +115,16 @@ always @(posedge clk, posedge rst ) begin
+ end
+ 
+ assign zero     = ch[0];
+-assign update   = up_start | up_stop;
++// TRX_RESTART: a start to a busy voice is taken only with that voice's stop in the same slot
++assign accept_start = TRX_RESTART ? (up_start & (~busy_out | up_stop)) : up_start;
++assign update   = accept_start | up_stop;
+ // INCL_STOP: play both nibbles of the stop byte, no step past the last
+ assign cont     = INCL_STOP ? (busy_out & (cnt < {stop_out, 1'b1})) : (busy_out & ~over);
+ assign cnt_next = cont      ? cnt+19'd1 : cnt;
+-assign stop_in  = up_start  ? stop_addr : stop_out;
+-assign cnt_in   = up_start  ? {start_addr, 1'b0} : cnt_next;
+-assign att_in   = up_start  ? att : att_out;
+-assign busy_in  = update    ? (up_start & ~up_stop) : cont;
++assign stop_in  = accept_start ? stop_addr : stop_out;
++assign cnt_in   = accept_start ? {start_addr, 1'b0} : cnt_next;
++assign att_in   = accept_start ? att : att_out;
++assign busy_in  = update    ? (TRX_RESTART ? accept_start : (up_start & ~up_stop)) : cont;
+ 
+ wire [CSRW-1:0] csr_in, csr_out;
+ assign csr_in = { stop_in, cnt_in, att_in, busy_in };
+@@ -143,8 +152,8 @@ always @(posedge clk, posedge rst) begin
+         pipe_data <= !cnt[0] ? rom_data[7:4] : rom_data[3:0];
+         // attenuation
+         pipe_att  <= att_out;
+-        // busy / enable
+-        pipe_en   <= busy_out;
++        // busy / enable; TRX_RESTART: one disabled slot clears a replaced voice's predictor
++        pipe_en   <= busy_out & ~(TRX_RESTART && accept_start);
+     end
+ end
+ 

@@ -1,0 +1,61 @@
+--- toaplan_state_hps.sv
++++ toaplan_state_hps.sv
+@@ -2,6 +2,8 @@
+ // Modified: the board halt (t2_halt) in place of the session, the stream and the file's checks and failures carried
+ // through, and an answer for every request: busy, cancelled, each refusal and failure (H1); see
+ // patches/toaplan_state_hps_h1.patch. The file's debug read-back passed through (H2); see patches/toaplan_state_hps_h2.patch.
++// A game reset cancels the file's operation, a load's timeout reported as a load's, and the slot advanced after a save
++// completes (H3); see patches/toaplan_state_hps_h3.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_hps #(parameter integer READBACK = 0) (
+     input  logic clk, rst, media_ready, inhibit,
+@@ -54,12 +56,15 @@ module toaplan_state_hps #(parameter integer READBACK = 0) (
+     assign halt_fail = file_failed && fail_live;
+ 
+     toaplan_state_controls controls (
+-        .clk(clk),.reset(rst),.available(media_ready && !claim),.ps2_key(keys),.buttons(buttons),
++        .clk(clk),.reset(rst),.available(media_ready && !claim),.advance(file_done && !request_load),
++        .advance_slot(request_slot),.ps2_key(keys),.buttons(buttons),
+         .menu_slot(menu_slot),.auto_next(auto_next),.menu_save(menu_save),.menu_load(menu_load),
+         .selected_slot(selected_slot),.slot_update(slot_update),.command_valid(command_valid),
+         .command_load(command_load),.command_slot(command_slot),.command_busy(command_busy)
+     );
+     logic [24:0] help_time;
++    logic advance_q;    // H3: the advance's slot_update, not reported over the save's done message
++    always_ff @(posedge clk) advance_q <= file_done && !request_load;
+     always_ff @(posedge clk) begin
+         info_req <= 0;
+         if (rst) begin
+@@ -67,7 +72,7 @@ module toaplan_state_hps #(parameter integer READBACK = 0) (
+             help_time <= 0;
+         end else if (!media_ready) begin
+             // H1: the halt's own board reset, or a request waiting or arriving as the board goes away, is answered
+-            if (halt_abort || pending || command_valid || command_busy) begin
++            if (halt_abort || pending || command_valid || command_busy || file_busy) begin   // H3: the file's too
+                 info_req <= 1;
+                 info <= !halt_abort ? t2_state_pkg::INFO_CANCELLED :
+                         request_load ? t2_state_pkg::INFO_FAILED : t2_state_pkg::INFO_CPU_BUSY;
+@@ -82,11 +87,12 @@ module toaplan_state_hps #(parameter integer READBACK = 0) (
+             end else if (launch) pending <= 0;
+             if (!buttons[13] || claim || slot_update || &help_time) help_time <= 0;
+             else help_time <= help_time+1'b1;
+-            if (rejected || file_failed || halt_abort || file_done || command_busy || (slot_update && !command_valid) ||
++            if (rejected || file_failed || halt_abort || file_done || command_busy || (slot_update && !command_valid && !advance_q) ||
+                 (&help_time && buttons[13])) begin
+                 info_req <= 1;
+                 if (halt_abort) info <= request_load ? t2_state_pkg::INFO_LOAD_BUSY : t2_state_pkg::INFO_CPU_BUSY;
+-                else if (file_failed) info <= fail_live ? t2_state_pkg::INFO_FAILED : t2_state_pkg::INFO_TIMEOUT;
++                else if (file_failed) info <= fail_live ? t2_state_pkg::INFO_FAILED :
++                                               request_load ? t2_state_pkg::INFO_LOAD_TIMEOUT : t2_state_pkg::INFO_TIMEOUT;
+                 else if (rejected) info <= reject_code;
+                 else if (file_done) info <= 8'd6+{5'd0,request_slot,request_load};
+                 else if (command_busy) info <= t2_state_pkg::INFO_BUSY;
+@@ -97,7 +103,7 @@ module toaplan_state_hps #(parameter integer READBACK = 0) (
+     end
+ 
+     toaplan_state_file #(.READBACK(READBACK)) slots (
+-        .clk(clk),.reset(rst || halt_abort),.command(launch),.save(!request_load),.slot(request_slot),.game_id(game_id),
++        .clk(clk),.reset(rst || halt_abort || !media_ready),.command(launch),.save(!request_load),.slot(request_slot),.game_id(game_id),
+         .payload_words(stream_words),.busy(file_busy),.hold_request(halt_req),.load_active(file_load),
+         .held(halt_ready),.done(file_done),.rejected(rejected),.state_index(stream_index),
+         .capture_request(stream_capture),.capture_valid(stream_valid),.capture_word(stream_q),

@@ -1,0 +1,56 @@
+diff --git a/rtl/sound/rz/rzopm.sv b/rtl/sound/rz/rzopm.sv
+index 04f7749..8a27b44 100644
+--- a/rtl/sound/rz/rzopm.sv
++++ b/rtl/sound/rz/rzopm.sv
+@@ -1,5 +1,5 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/sound/raizing_sound.sv lines 1-1415, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: patch RZ1 (rzopm_image's in-flight state read and written; rzopm_top ties it and IK2's port idle); see patches/.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // YM2151 (IKAOPM) state owner and the Z80 wrapper.
+ 
+@@ -151,7 +151,11 @@ module rzopm_image
+   input  logic [2:0] stg_lane,
+   input  logic [7:0] stg_byte,
+   output logic       stg_lost,          // staging write dropped: the shadow wrote this edge
+-  output logic [7:0] selector
++  output logic [7:0] selector,
++  // RZ1: the in-flight state {dvalid, pending high byte valid, its address, its byte, key temp, key pending}
++  input  logic        pst_we,
++  input  logic [25:0] pst_in,
++  output logic [25:0] pst_out
+ );
+   // ---------------------------------------------------------------- low registers
+   // cleared by chip master reset (low at power-up)
+@@ -246,9 +250,11 @@ module rzopm_image
+         if (~(accept & accept_is_data & (sel_q == 8'h08))) kon_pend_q <= 1'b0;
+       end
+     end
++    if (pst_we) {dvalid_q, pend_v_q, pend_addr_q, pend_byte_q, kon_temp_q, kon_pend_q} <= pst_in;   // RZ1
+   end
+ 
+   assign pending = pend_v_q | kon_pend_q;
++  assign pst_out = {dvalid_q, pend_v_q, pend_addr_q, pend_byte_q, kon_temp_q, kon_pend_q};    // RZ1
+ 
+   // ---------------------------------------------------------------- RAM
+   logic [8:0] ram_waddr, ram_raddr;
+@@ -1319,7 +1325,8 @@ module rzopm_top
+     .o_EMU_R       (c_r),
+     .o_EMU_L_SAMPLE(snd_l_strobe),
+     .o_EMU_L_EX    (c_l_ex),
+-    .o_EMU_L       (c_l)
++    .o_EMU_L       (c_l),
++    .i_SS_HOLD     (1'b0), .i_SS_WE(1'b0), .i_SS_D(222'd0), .o_SS_Q(), .o_SS_TAP()  // RZ1: IK2's port idle in RZ's top
+   );
+ 
+   assign snd_r    = mute ? 16'sd0 : c_r;
+@@ -1368,7 +1375,8 @@ module rzopm_top
+     .rd_lane (own ? rp_rd_lane : ctl_rd_lane),
+     .rd_byte(rd_byte),
+     .stg_we(stg_we), .stg_word(stg_word), .stg_lane(stg_lane), .stg_byte(stg_byte),
+-    .stg_lost(stg_lost), .selector(selector)
++    .stg_lost(stg_lost), .selector(selector),
++    .pst_we(1'b0), .pst_in(26'd0), .pst_out()                                     // RZ1: idle in RZ's top
+   );
+ 
+   // ------------------------------------------------------------ replay

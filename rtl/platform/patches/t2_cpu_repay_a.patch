@@ -1,0 +1,183 @@
+diff --git a/rtl/platform/t2_cpu_repay.sv b/rtl/platform/t2_cpu_repay.sv
+index 89b54fb..9d833dc 100644
+--- a/rtl/platform/t2_cpu_repay.sv
++++ b/rtl/platform/t2_cpu_repay.sv
+@@ -1,71 +1,115 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/cpu/raizing_cpu.sv lines 1530-1597, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified (the debt-and-repay block, imported before its adaptation).
++// Modified: phases from t2_clocken's schedule, the debt from each cycle's AS length against its board length, state access; see patches/t2_cpu_repay_a.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+-// Schedules 68000 phase enables and asserts DTACK for ready transfers on the first eligible phase.
+-module raizing_68k_bus (
+-    input clk, reset, run,
+-    input address_n,
+-    input [1:0] strobe_n,
+-    input selected, busy,
+-    output phase1, phase2, phase1_pending,
+-    output reg dtack_n
++// The 68000's phases: the schedule's, plus repay phases for the waits our memory adds beyond the board's.
++`default_nettype none
++
++module t2_cpu_repay #(
++    parameter int AS_BASE = 5                    // phases AS is low in a zero-wait cycle (fx68k S2 to S6)
++) (
++    input  logic        clk,
++    input  logic        rst,                     // the CPU's reset: no debt, the schedule's own phase types
++    input  logic        run,                     // phases may be emitted (not held)
++    input  logic        sched,                   // the schedule's phase this clock (t2_clocken)
++    input  logic        sched_phi2,              // its type is phi2
++    input  logic        sched_next,              // the schedule has a phase next clock
++    input  logic        as_n,
++    input  logic [1:0]  strobe_n,                // UDS, LDS
++    input  logic        iack,                    // an interrupt acknowledge (VPA, board-timed)
++    input  logic        dtack_n,                 // the DTACK fx68k sees
++    input  logic [1:0]  board_waits,             // the board's own wait clocks for this cycle's select
++    output logic        phi1,
++    output logic        phi2,
++    output logic [9:0]  owed,                    // phases owed
++    output logic [9:0]  owed_max,
++    output logic [15:0] n_repaid,
++    input  logic        st_load,
++    input  logic [31:0] st_in,
++    output logic [31:0] st_out
+ );
+-    reg [7:0] residue = 0;
+-    reg last_phase = 1, raw_phase1 = 0, raw_phase2 = 0;
+-    reg [13:0] owed_phases = 0;
+-    wire consumed = phase1 || phase2;
+-    wire following_phase = consumed ? !phase1 : !last_phase;
+-    wire [8:0] sum = {1'b0, residue} + 9'd64;
+-    wire scheduled = run && sum > 9'd162;
+-    wire transfer = !address_n && !(&strobe_n);
+-    wire repay = run && owed_phases != 0 && !scheduled && (!transfer || !dtack_n);
+-    reg transfer_previous = 0, prepared = 0, sampled_dtack_n = 1;
+-    reg [2:0] transfer_phases = 0, wait_phase = 0;
+-    reg first_phase = 1;
+-    wire missed_sample = transfer && transfer_previous && phase1 && sampled_dtack_n &&
+-                         transfer_phases >= wait_phase;
+-    wire [14:0] debt_sum = {1'b0, owed_phases} + (missed_sample ? 15'd2 : 15'd0) -
+-                          (repay ? 15'd1 : 15'd0);
+-    assign phase1_pending = raw_phase1;
+-    assign phase1 = raw_phase1 && run;
+-    assign phase2 = raw_phase2 && run;
++    // this clock's phase: the schedule's, its type flipped after an odd number of repays, or a repay phase
++    logic rp_q;                                  // (a) a repay phase this clock
++    logic flip;                                  // (a) an odd number of repay phases since reset
++    logic last2;                                 // (a) the last phase emitted was phi2
++    wire  ph     = run && (sched || rp_q);
++    wire  ty2    = sched ? (sched_phi2 ^ flip) : !last2;
++    wire  rp_now = run && rp_q && !sched;
++    assign phi1 = ph && !ty2;
++    assign phi2 = ph && ty2;
++    always_ff @(posedge clk) begin
++        if (rst) flip <= 1'b0;
++        else if (st_load) flip <= st_in[1];
++        else if (rp_now) flip <= !flip;
++    end
++    always_ff @(posedge clk) begin
++        if (rst) last2 <= 1'b1;
++        else if (st_load) last2 <= st_in[0];
++        else if (ph) last2 <= ty2;
++    end
+ 
+-    always @(posedge clk) begin
+-        if (reset) residue <= 0;
+-        else if (run) residue <= 8'(scheduled ? sum - 9'd162 : sum);
+-        raw_phase1 <= 0;
+-        raw_phase2 <= 0;
+-        if (consumed) last_phase <= phase1;
+-        if (reset || scheduled || repay) begin
+-            raw_phase1 <= following_phase;
+-            raw_phase2 <= !following_phase;
+-        end
+-        if (reset) owed_phases <= 0;
+-        else owed_phases <= debt_sum[14] ? 14'h3fff : debt_sum[13:0];
+-        if (reset) begin
+-            transfer_previous <= 0;
+-            prepared <= 0;
+-            transfer_phases <= 0;
+-            wait_phase <= 0;
+-            sampled_dtack_n <= 1;
+-        end else if (run) begin
+-            if (phase2) sampled_dtack_n <= dtack_n;
+-            transfer_previous <= transfer;
+-            prepared <= !address_n && (&strobe_n);
+-            if (transfer) begin
+-                if (!transfer_previous) begin
+-                    wait_phase <= prepared ? 3'd1 : 3'd3;
+-                    transfer_phases <= {2'd0, consumed};
+-                end else if (consumed && transfer_phases != 3'd7)
+-                    transfer_phases <= transfer_phases + 3'd1;
+-            end
++    // this cycle's length in phases and its class
++    logic       as_q;                            // (a) AS one clock ago
++    logic [5:0] as_len;                          // (a) phases with AS low, saturating
++    logic       st_seen, st_gap, rmw, ia_seen;   // (a) a strobe, a strobe gap, a second strobe, an acknowledge
++    logic [1:0] bw;                              // (a) the board's wait clocks for this cycle
++    wire        strobe = !(&strobe_n);
++    always_ff @(posedge clk) begin
++        if (rst) as_q <= 1'b1;
++        else if (st_load) as_q <= st_in[3];
++        else as_q <= as_n;
++    end
++    always_ff @(posedge clk) begin
++        if (rst) as_len <= 6'd0;
++        else if (st_load) as_len <= st_in[15:10];
++        else if (as_n) as_len <= 6'd0;
++        else if (ph && as_len != 6'd63) as_len <= as_len + 6'd1;
++    end
++    always_ff @(posedge clk) begin
++        if (rst) {bw, ia_seen, rmw, st_gap, st_seen} <= 6'd0;
++        else if (st_load) {bw, ia_seen, rmw, st_gap, st_seen} <= st_in[9:4];
++        else if (as_n) {bw, ia_seen, rmw, st_gap, st_seen} <= 6'd0;
++        else begin
++            if (strobe) begin
++                st_seen <= 1'b1;
++                bw <= board_waits;
++                if (st_gap) rmw <= 1'b1;
++            end else if (st_seen) st_gap <= 1'b1;
++            if (iack) ia_seen <= 1'b1;
+         end
+-        if (reset || address_n || (&strobe_n)) begin
+-            dtack_n <= 1;
+-            first_phase <= 1;
+-        end else if (run) begin
+-            if (phase1) first_phase <= 0;
+-            if ((!first_phase || phase1) && (!selected || !busy)) dtack_n <= 0;
++    end
++
++    // the debt: at AS's rise, the phases beyond the board's length; minus each repay phase
++    wire        counted = !as_q && as_n && st_seen && !rmw && !ia_seen;
++    wire [6:0]  blen    = 7'(AS_BASE) + {4'd0, bw, 1'b0};
++    wire [6:0]  extra   = ({1'b0, as_len} > blen) ? {1'b0, as_len} - blen : 7'd0;
++    wire [10:0] o_sum   = {1'b0, owed} + (counted ? {4'd0, extra} : 11'd0) - (rp_now ? 11'd1 : 11'd0);
++    wire [9:0]  owed_d  = o_sum[10] ? 10'h3FF : o_sum[9:0];
++    always_ff @(posedge clk) begin
++        if (rst) owed <= 10'd0;
++        else if (st_load) owed <= st_in[25:16];
++        else owed <= owed_d;
++    end
++
++    // a repay phase next clock: debt left, no scheduled phase, and no transfer waiting for its DTACK
++    wire waiting = !as_n && strobe && dtack_n;
++    always_ff @(posedge clk) begin
++        if (rst) rp_q <= 1'b0;
++        else if (st_load) rp_q <= st_in[2];
++        else rp_q <= run && owed_d != 10'd0 && !sched_next && !waiting;
++    end
++
++    // counters (saturating)
++    always_ff @(posedge clk) begin
++        if (rst) begin
++            owed_max <= 10'd0;
++            n_repaid <= 16'd0;
++        end else begin
++            if (owed_d > owed_max) owed_max <= owed_d;
++            if (rp_now && n_repaid != 16'hFFFF) n_repaid <= n_repaid + 16'd1;
+         end
+     end
++    assign st_out = {6'd0, owed, as_len, bw, ia_seen, rmw, st_gap, st_seen, as_q, rp_q, flip, last2};
++    wire unused_st = &{1'b0, st_in[31:26]};     // the state word's padding
+ endmodule
++
++`default_nettype wire

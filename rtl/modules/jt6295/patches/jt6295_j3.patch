@@ -1,0 +1,44 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index 874d8dc..5a67311 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -44,6 +44,7 @@ parameter INTERPOL=0; // 0 = no interpolator
+ parameter SAMPLE=0;   // 0 = output 48 kHz at sample pin
+                       // 1 = output actual sample rate (set by SS pin and internal interpolator)
+ parameter RST_ALL=1;  // 1 = reset clears every register
++parameter INCL_STOP=1; // 1 = the stop byte's low nibble plays
+ 
+ wire        cen_sr;  // sampling rate
+ wire        cen_sr4, cen_sr4b; // 4x sampling rate
+@@ -125,7 +126,7 @@ jt6295_ctrl #(.RST_ALL(RST_ALL)) u_ctrl(
+     .zero       ( zero          )
+ );
+ 
+-jt6295_serial #(.RST_ALL(RST_ALL)) u_serial(
++jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP)) u_serial(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen        ( cen_sr        ),
+diff --git a/rtl/modules/jt6295/hdl/jt6295_serial.v b/rtl/modules/jt6295/hdl/jt6295_serial.v
+index 809636e..c294773 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_serial.v
++++ b/rtl/modules/jt6295/hdl/jt6295_serial.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_serial #(parameter RST_ALL=1)(
++module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1)(
+     input               rst,
+     input               clk,
+     input               cen,
+@@ -109,7 +109,8 @@ end
+ 
+ assign zero     = ch[0];
+ assign update   = up_start | up_stop;
+-assign cont     = busy_out & ~over;
++// INCL_STOP: play both nibbles of the stop byte, no step past the last
++assign cont     = INCL_STOP ? (busy_out & (cnt < {stop_out, 1'b1})) : (busy_out & ~over);
+ assign cnt_next = cont      ? cnt+19'd1 : cnt;
+ assign stop_in  = up_start  ? stop_addr : stop_out;
+ assign cnt_in   = up_start  ? {start_addr, 1'b0} : cnt_next;

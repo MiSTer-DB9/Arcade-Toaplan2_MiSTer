@@ -1,0 +1,46 @@
+diff --git a/rtl/board/tv/toaplan_main_bus.sv b/rtl/board/tv/toaplan_main_bus.sv
+index 67c818f..a8d12e3 100644
+--- a/rtl/board/tv/toaplan_main_bus.sv
++++ b/rtl/board/tv/toaplan_main_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_main_bus.sv lines 1-196, TheJesusFish, GPL-3.0-or-later.
+-// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch).
++// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch); the recorder's probe exports, upstream's probe plus the phases (B11; patches/toaplan_main_bus_b11.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // One outstanding transfer. Both responders must share the synchronous reset.
+ module toaplan_main_bus (
+@@ -49,7 +49,12 @@ module toaplan_main_bus (
+     input  logic        capture_request, restore_valid,
+     input  logic [63:0] restore_word,
+     output logic        capture_valid, restore_ready,
+-    output logic [63:0] capture_word
++    output logic [63:0] capture_word,
++
++    // B11, the recorder's taps (debug build; the release leaves them open): fx68k's pins in upstream's probe layout
++    // {as_n, uds_n, lds_n, rw_n, fc, dtack_n, ipl_n, addr, dout, din} as the CPU drives and receives them, and its phases
++    output logic [65:0] probe,
++    output logic [2:0]  probe_ph               // {phi1, phi2, dtack_late}
+ );
+     localparam logic [1:0] ROM_ACK_AT = 2'd2;  // clocks after the cycle starts that a ROM read's DTACK may assert
+     logic phi1, phi2;
+@@ -182,14 +187,18 @@ module toaplan_main_bus (
+     assign {cpu_rw_n, cpu_as_n, cpu_uds_n, cpu_lds_n} = {rw_n, as_n, uds_n, lds_n};
+     assign cpu_eab = cpu_addr;
+     assign cpu_wdata = cpu_dout;
++    wire cpu_dtack_n = state_owns_bus ? state_dtack_n : dtack_n;
++    wire [15:0] cpu_bus_in = state_owns_bus ? state_bus_data : (state==ROM) ? rom_data : cpu_din;
+     fx68k u_cpu (
+         .clk(clk), .HALTn(1'b1), .extReset(rst), .pwrUp(rst), .enPhi1(phi1), .enPhi2(phi2),
+         .eRWn(rw_n), .ASn(as_n), .LDSn(lds_n), .UDSn(uds_n), .E(), .VMAn(),
+         .FC0(fc[0]), .FC1(fc[1]), .FC2(fc[2]), .BGn(), .oRESETn(cpu_reset_n), .oHALTEDn(),
+-        .DTACKn(state_owns_bus ? state_dtack_n : dtack_n), .VPAn(state_owns_bus ? state_vpa_n : !iack),
++        .DTACKn(cpu_dtack_n), .VPAn(state_owns_bus ? state_vpa_n : !iack),
+         .BERRn(1'b1), .BRn(1'b1), .BGACKn(1'b1),
+         .IPL0n(cpu_ipl_n[0]), .IPL1n(cpu_ipl_n[1]), .IPL2n(cpu_ipl_n[2]),
+-        .iEdb(state_owns_bus ? state_bus_data : (state==ROM) ? rom_data : cpu_din), .oEdb(cpu_dout), .eab(cpu_addr),
++        .iEdb(cpu_bus_in), .oEdb(cpu_dout), .eab(cpu_addr),
+         .bus_start(cpu_bus_start), .addr_valid(cpu_addr_valid), .bus_write(cpu_bus_write)
+     );
++    assign probe = {as_n, uds_n, lds_n, rw_n, fc, cpu_dtack_n, cpu_ipl_n, cpu_addr, cpu_dout, cpu_bus_in};
++    assign probe_ph = {phi1, phi2, dtack_late};
+ endmodule

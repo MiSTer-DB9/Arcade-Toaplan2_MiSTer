@@ -1,0 +1,22 @@
+--- toaplan_state_file.sv
++++ toaplan_state_file.sv
+@@ -1,7 +1,8 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_state_file.sv lines 1-187, TheJesusFish, GPL-3.0-or-later.
+ // Modified: the header words and their positions from t2_state_pkg (F1), a pass-1 tap with a refusal code per check
+ // (F2), a bound on every wait and a failure exit (F3); see patches/toaplan_state_file_f.patch. A debug-only third
+-// pass reading a load back (F4); see patches/toaplan_state_file_f4.patch.
++// pass reading a load back (F4); see patches/toaplan_state_file_f4.patch. The wait timer cleared at every hand-over (F5);
++// see patches/toaplan_state_file_f5.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_file #(
+     parameter [28:0] BASE = 29'h07c00000, // 0x3e000000 in byte addresses
+@@ -105,7 +106,8 @@
+ 
+     always @(posedge clk) begin
+         if (reset || !waiting || (phase == READ_WORD && mem_ready) || (phase == RECEIVE && mem_response) ||
+-            (phase == CAPTURE && capture_valid) || (phase == APPLY_WORD && restore_ready)) wait_t <= 26'd0;
++            (phase == CAPTURE && capture_valid) || (phase == APPLY_WORD && restore_ready) ||
++            (phase == WAIT_HOLD && held) || (mem_write && mem_ready)) wait_t <= 26'd0;   // F5: every hand-over
+         else wait_t <= wait_t + 26'd1;
+     end
+ 

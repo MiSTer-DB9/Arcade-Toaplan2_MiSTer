@@ -1,0 +1,93 @@
+--- toaplan_fx68k_state.sv	2026-12-11 07:03:40.483526700 -0600
++++ toaplan_fx68k_state.sv	2026-12-11 07:04:01.162266400 -0600
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_fx68k_state.sv lines 1-137, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: a CPU in STOP parked and resumed at its STOP, the drain's phase count kept in the image (FS1); see patches/toaplan_fx68k_state_fs1.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_fx68k_state (
+     input  logic        clk, rst,
+@@ -15,12 +15,17 @@
+     input  logic        capture_request, restore_valid,
+     input  logic [63:0] restore_word,
+     output logic        capture_valid, restore_ready,
+-    output logic [63:0] capture_word
++    output logic [63:0] capture_word,
++    input  logic        stop_decided,   // FS1: the level-7 decision was taken in a STOP (one clock)
++    input  logic [2:0]  drain_phases,   // FS1: the board phases the game's last write took after the decision
++    input  logic        drain_valid,    // FS1: drain_phases is final (one clock, at the hold)
++    output logic        stopped,        // FS1: the image is of a CPU in STOP
++    output logic [2:0]  debt            // FS1: the image's drain phases, owed to the 68000 at the release
+ );
+     localparam [23:0] CODE=24'he00000, RESTART=CODE+24'h40, IMAGE=24'he00200;
+     // Stored words: D0-D7, A0-A6, SSP minus 6, USP, SR, resume PC.
+     // The last three halfwords of the final file qword are zero.
+-    logic [15:0] image [0:36];
++    logic [15:0] image [0:37];                // FS1: halfword 37 {stopped, drain phases}
+     logic [23:0] frame_address;
+     logic [2:0] frame_seen;
+     logic [5:0] image_count;
+@@ -31,7 +36,9 @@
+     wire bus_access = !as_n && !(uds_n && lds_n);
+     wire program_read = bus_read && fc[1:0]==2'b10;
+     wire iack = !as_n && fc==3'b111;
+-    wire rejoin = phase==RETURNING && program_read && addr=={image[35][7:0],image[36]};
++    // FS1: a stopped CPU resumes at its STOP, four bytes before the pushed PC
++    wire [23:0] resume_pc = {image[35][7:0],image[36]} - (image[37][3] ? 24'd4 : 24'd0);
++    wire rejoin = phase==RETURNING && program_read && addr==resume_pc;
+     wire park_fetch = phase==ACQUIRE && program_read && addr==RESTART;
+     wire read_image = addr>=IMAGE && addr<IMAGE+24'd68;
+     wire [5:0] image_index = addr[6:1];
+@@ -46,7 +53,7 @@
+     genvar lane;
+     generate for (lane=0; lane<4; lane=lane+1) begin : file_lane
+         wire [5:0] halfword = {word_index,2'(lane)};
+-        assign capture_word[lane*16+:16] = slot_access && halfword<=6'd36 ? image[halfword] : 16'd0;
++        assign capture_word[lane*16+:16] = slot_access && halfword<=6'd37 ? image[halfword] : 16'd0;
+     end endgenerate
+ 
+     function automatic [15:0] bootstrap(input [6:1] index);
+@@ -81,12 +88,16 @@
+             fault <= 0;
+         end else case (phase)
+             IDLE: if (start) begin
++                image[37] <= 16'd0;
+                 frame_seen <= 0;
+                 image_count <= 0;
+                 fault <= 0;
+                 phase <= ARMED;
+             end
+-            ARMED: if (private_entry) phase <= game_idle && as_n ? ACQUIRE : DRAIN;
++            ARMED: begin
++                if (stop_decided) image[37][3] <= 1'b1;
++                if (private_entry) phase <= game_idle && as_n ? ACQUIRE : DRAIN;
++            end
+             DRAIN: if (game_idle && as_n) phase <= ACQUIRE;
+             ACQUIRE: if (park_fetch) begin
+                 if ((&frame_seen) && image_count==6'd34 &&
+@@ -105,8 +116,8 @@
+                 if (phase==ACQUIRE && addr==24'h00007c) bus_data <= {8'd0,CODE[23:16]};
+                 else if (phase==ACQUIRE && addr==24'h00007e) bus_data <= CODE[15:0];
+                 else if (phase==RETURNING && addr=={image[30][7:0],image[31]}) bus_data <= image[34];
+-                else if (phase==RETURNING && addr=={image[30][7:0],image[31]}+24'd2) bus_data <= image[35];
+-                else if (phase==RETURNING && addr=={image[30][7:0],image[31]}+24'd4) bus_data <= image[36];
++                else if (phase==RETURNING && addr=={image[30][7:0],image[31]}+24'd2) bus_data <= {8'd0, resume_pc[23:16]};
++                else if (phase==RETURNING && addr=={image[30][7:0],image[31]}+24'd4) bus_data <= resume_pc[15:0];
+                 else if (read_image) bus_data <= image[image_index];
+                 else if (addr>=CODE && addr<CODE+24'd128) bus_data <= bootstrap(addr[6:1]);
+                 else begin
+@@ -130,10 +141,13 @@
+                 image_count <= image_count+1'b1;
+             end else fault <= 1;
+         end
++        if (!rst && drain_valid) image[37][2:0] <= drain_phases;
+         if (!rst && restore_ready) begin
+             for (int lane=0; lane<4; lane++) begin
+-                if ({word_index,2'(lane)}<=6'd36) image[{word_index,2'(lane)}] <= restore_word[lane*16+:16];
++                if ({word_index,2'(lane)}<=6'd37) image[{word_index,2'(lane)}] <= restore_word[lane*16+:16];
+             end
+         end
+     end
++    assign stopped = image[37][3];
++    assign debt = image[37][2:0];
+ endmodule

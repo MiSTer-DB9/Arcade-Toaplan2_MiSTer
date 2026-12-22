@@ -1,0 +1,31 @@
+--- a/rtl/gp9001/rz/raizing_tile.sv
++++ b/rtl/gp9001/rz/raizing_tile.sv
+@@ -1,5 +1,5 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/video/raizing_tile.sv lines 1-959, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: per-line observation outputs (P5); see patches/raizing_tile_p5.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // GP9001 tile-row producer.
+ 
+@@ -805,7 +805,9 @@
+     input logic [95:0] mem_data,
+     output logic [44:0] pixels,
+     output wire idle,
+-    output wire [17:0] fault
++    output wire [17:0] fault,
++    // P5: one-clock pulses per line: late (sets fault[0]), skipped (sets fault[1]), done (a good row)
++    output wire obs_late,obs_skip,obs_done
+ );
+     logic previous_active,offer,cancelled,complete,building;
+     logic build_bank,read_bank,read_valid;
+@@ -900,6 +902,10 @@
+         .fault(producer_fault),.fault_ack(1'b0)
+     );
+ 
++    // P5: the conditions of the line-state block below, as pulses.
++    assign obs_late=!rst && handoff && building && !drain && !((complete || valid_completion) && !cancelled);
++    assign obs_skip=!rst && start_line && !drain && render_y<240 && !(idle && !building);
++    assign obs_done=!rst && done_valid && valid_completion && !drain;
+     always_ff @(posedge clk) begin
+         if(rst) begin
+             previous_active<=0;offer<=0;cancelled<=0;complete<=0;building<=0;

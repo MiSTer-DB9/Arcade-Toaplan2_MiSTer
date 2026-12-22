@@ -1,0 +1,224 @@
+# Platform blocks of this core; the packages (t2_crc_pkg, toaplan_rom_pkg in t2_rom_layout.sv) come before their users.
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_crc_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_rom_layout.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_reset.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_clocken.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_raster.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_palette.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_crt_sync.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_dips.sv
+# t2_rom_loader adapted from TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_rom_loader.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_rom_loader.sv
+# Unmodified from TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25 (GPL-3.0-or-later)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/toaplan_rom_slot.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/toaplan_program_cache.sv
+# From the same commit, patched (rtl/platform/patches): ports preload_read / preload_q, three graphics lanes, a direct
+# slot 0 (P9), the frame-locked refresh (P10), ikautil's W7 lookahead registers switched on (P11) and the M6295 lane's
+# address width a parameter, 19 bits for TP-033's bank (P12)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/toaplan_sdram.sv
+# From ika-musume/ikautil_SDRAM e56e3b4 src/ (BSD-2-Clause), patched W7; the f95 table, unmodified, as ikautil_sdram_ucode.svh
+set_global_assignment -name SEARCH_PATH rtl/modules/ikautil_sdram
+# ikautil_sdram patched W7 (rtl/modules/ikautil_sdram/patches): with W7_LA = 1 its issue stage reads our t2_sdram_la's
+# exact lookahead registers (L3's flags and L6's one-hot grant after RaizingMD b718fb0's ikautil_sdram_rz, BSD-2-Clause)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_sdram_la.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/ikautil_sdram/ikautil_sdram.sv
+# GP9001 block; rz/ from MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 and tv/ from TheJesusFish/Arcade-ToaplanV25_MiSTer
+# c31e826 (GPL-3.0-or-later), each file's header naming its source lines and patches (rtl/gp9001/patches)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_board_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/rz/raizing_gp_core.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/rz/raizing_sprite.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/rz/raizing_tile.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/rz/rzvideo_select.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/tv/toaplan_gp_frontend.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/tv/toaplan_state_gp.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_gp_state.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_gp_core.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_gp_rzmap.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_gfx_adapter.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_gp_rwmon.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/gp9001/t2_gp9001.sv
+# fx68k from ijor/fx68k 0602ee4 (Jorge Cwik, GPL-3.0), patched: P1, P2 (rtl/modules/fx68k/patches); microrom.mem and
+# nanorom.mem are read from its folder
+set_global_assignment -name SEARCH_PATH rtl/modules/fx68k
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/fx68k/fx68kAlu.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/fx68k/uaddrPla.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/fx68k/fx68k.sv
+# The 68000's program fetch unit
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_prog_fetch.sv
+# The 68000's repay of waits beyond the board's; from MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/cpu/raizing_cpu.sv
+# lines 1530-1597 (raizing_68k_bus, TheJesusFish, GPL-3.0-or-later), patched repay_a, repay_b, repay_c (rtl/platform/patches)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_cpu_repay.sv
+# Board CPU side; tv/ from TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25 (GPL-3.0-or-later):
+# toaplan_main_bus patched B1-B5 and B8-B14 (rtl/board/tv/patches), toaplan_work_ram unmodified with its M10K primitive
+# and B11, the recorder's probe exports (the release leaves them open); B12, a responder's late data (TP-025's shared
+# RAM); B13, the program-ROM range by board (TP-021's narrower range)
+set_global_assignment -name VERILOG_MACRO "TOAPLAN_M10K=1"
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/tv/toaplan_main_bus.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/tv/toaplan_work_ram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_rasterport.sv
+# The text layer: from TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 (GPL-3.0-or-later): rtl/vendor/raizing's text row
+# engine and scanout (RaizingMD's units) unmodified, rtl/toaplanv25/toaplan_text patched T4, T12 and T13
+# (rtl/board/tv/patches)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/tv/txrow_engine.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/tv/rztext_scanout.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/tv/toaplan_text.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_text_tp024.sv
+# TP-024's own I/O beside the shared 68000 side (ours, written for this core): its map, the raster port, the text layer
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_tp024_io.sv
+# TP-033's own I/O beside the shared 68000 side (ours, written for this core): its map, the I/O words, the bank and coin
+# latches
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_tp033_io.sv
+# TP-033's 0x700000 counter (ours, written for this core): the line count, an HSYNC flag and the region jumpers, read
+# through a latch taken at the select
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_sb2_vcount.sv
+# TP-025's own I/O beside the shared 68000 side (ours, written for this core): its map, the shared-RAM window, the I/O
+# words and the coin latch; and the RAM the 68000 shares with the sound CPU (ours): one M10K behind a sequencer
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_tp025_io.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_shram.sv
+# TP-020's own I/O beside the shared 68000 side (ours, written for this core): its map, the I/O words, the coin latch
+# and the sound command latch with its ready bit
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_tp020_io.sv
+# TP-021's own I/O beside the shared 68000 side (ours, written for this core): its map, the shared-RAM window, the
+# spinner counters, the jumpers and the coin latch
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_tp021_io.sv
+# The sound chips. YM2151: IKAOPM from ika-musume/IKAOPM 08a5b40 (Raki, BSD-2-Clause), patched IK1 and IK2
+# (rtl/modules/ikaopm/patches); IKAOPM_ik2 after its primitive_counter (08a5b40, BSD-2-Clause), modified (IK2).
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_acc.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_eg.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_lfo.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_noise.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_op.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_pg.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_primitives.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_reg.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timer.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timinggen.v
+set_global_assignment -name VERILOG_FILE rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_ik2.v
+# M6295: JT6295 from jotego/jt6295 7d76b0be (Jose Tejada Gomez, GPL-3.0-or-later), patched J1-J8
+# (rtl/modules/jt6295/patches), with our t2_oki_status (J6) and t2_oki_cache in front of the SDRAM
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_sh_rst.v
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_timing.v
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_rom.v
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_ctrl.v
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_serial.v
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_adpcm.v
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295_acc.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_oki_status.sv
+set_global_assignment -name VERILOG_FILE rtl/modules/jt6295/hdl/jt6295.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_oki_cache.sv
+# The YM2151's register shadow and replay: from MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/sound/raizing_sound.sv
+# lines 1-1415 (TheJesusFish, GPL-3.0-or-later), modified (RZ1, rtl/sound/rz/patches); rzopm_t2 ours (its package first)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/rz/rzopm.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/rz/rzopm_t2.sv
+# The 68000-driven sound subsystem by board (ours, written for this core)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_sound_68k.sv
+# The sound CPU (TP-025's Z80, TP-020's and TP-021's MCU core): T80 from MiSTer-devel/NeoGeo_MiSTer 90a8350 rtl/cpu/T80
+# (Daniel Wallner et al., BSD-style), patched with NeoGeo ecf677a, Toaplan 1's HD64180 timing mode (Z) and our HD64180
+# OTIM (Z2), Z180 = 0 on TP-025 and 1 on TP-020 and TP-021 (rtl/modules/T80/patches); T80pa.vhd and T80s.vhd stay
+# beside them unlisted (the harness's G-eq, Phase 6)
+set_global_assignment -name VHDL_FILE rtl/modules/T80/T80_Pack.vhd
+set_global_assignment -name VHDL_FILE rtl/modules/T80/T80_ALU.vhd
+set_global_assignment -name VHDL_FILE rtl/modules/T80/T80_Reg.vhd
+set_global_assignment -name VHDL_FILE rtl/modules/T80/T80_MCode.vhd
+set_global_assignment -name VHDL_FILE rtl/modules/T80/T80.vhd
+# The fitter does not retime the sound CPU's T80, so its registers keep their RTL names for the SDC's proven multicycle
+set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -to "*t2_snd_z80:snd_z80|raizing_z80:z80|T80:chip"
+# raizing_z80 from MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/sound/raizing_sound.sv lines 1780-1998
+# (TheJesusFish, BSD-3-Clause), patched R3 and R4 (rtl/sound/rz/patches); the sound CPU and its program ROM (ours,
+# written for this core)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/rz/raizing_z80.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_snd_rom.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_snd_z80.sv
+# TP-020's and TP-021's HD647180X: the wait generator and refresh from TheJesusFish/Arcade-Toaplan1_MiSTer ba9ce36
+# rtl/hd647180_bus.sv (GPL-3.0), patched H1 and H2 (rtl/sound/t1/patches); the MCU wrapper around the shared T80 (ours,
+# written for this core; Brendan's Ghox wrapper its recorded starting point)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t1/hd647180_bus.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_hd647180.sv
+# TP-025's YM3812: opl2_fpga_MiSTer from gtaylormb/opl2_fpga_MiSTer 063fcb9 (Greg Taylor, LGPL-3.0-or-later; afifo.v
+# Dan Gisselquist, GPL-3.0), patched O1-O4 as Arcade-Toaplan1_MiSTer ba9ce36 carries it and our O5, the free-running
+# timer prescaler, O7, LLE's mask rule, and O8, LLE's /IRQ timing and register-4 write point in t2_opl2_irq.sv (ours)
+# (rtl/modules/opl2_fpga_MiSTer/patches); its own src/opl2_pkg.sv is replaced by our core-side package
+# at 81 MHz, listed first; edge_detector.sv is unused after O5 and listed as Toaplan 1 lists it
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/opl2_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_opl2_irq.sv
+set_global_assignment -name VERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/afifo.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/calc_envelope_shift.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/calc_phase_inc.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/calc_rhythm_phase.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/cdc_vector_handshake_continuous.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/channels.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/clk_div.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/control_operators.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/dac_prep.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/edge_detector.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/envelope_generator.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/host_if.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/ksl_add_rom.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/leds.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/mem_simple_dual_port_async_read.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/mem_simple_dual_port.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/mem_single_bank_reset.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/mem_single_bank.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/operator.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/opl2_exp_lut.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/opl2_log_sine_lut.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/phase_generator.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/pipeline_sr.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/reset_sync.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/synchronizer.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/timer.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/tremolo.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/trick_sw_detection.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/modules/opl2_fpga_MiSTer/src/vibrato.sv
+# The audio chain: the YM3014, the M6295 DAC and each board's path from t2_board_pkg (ours, written for this core;
+# PLAN D23, D27, D34, D58); the stage's coefficients generated by t2_harness/check/stage_coefs_v4.py
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_audio_coef_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sound/t2_audio.sv
+# Save states (ours, written for this core): the slot header, devices and owner list (t2_state_pkg, before its users),
+# the board halt, the word map, the transport and its adapters, the verify pass's checker
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_state_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_halt.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_state_map.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_state_xport.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_state_check.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_auto.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_word.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_ram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_cpu.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_gp.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_t80.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_m2.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/t2_ss_readback.sv
+# From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25 (GPL-3.0-or-later): toaplan_fx68k_state patched FS1,
+# toaplan_state_controls K1-K2, toaplan_state_file F1-F6, toaplan_state_hps H1-H4, toaplan_state_ddr D1 (rtl/state/tv/patches),
+# toaplan_state_rotated unmodified
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/tv/toaplan_fx68k_state.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/tv/toaplan_state_controls.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/tv/toaplan_state_file.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/tv/toaplan_state_hps.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/tv/toaplan_state_ddr.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/state/tv/toaplan_state_rotated.sv
+# Ghox's joystick option (ours, written for this core): Left / Right as dial steps at MAME 0.288's keyboard rate
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_ghox_joy.sv
+# The four controllers as the players' words, in t2_board_pkg's layout, with the save-state key layer and Pause
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/t2_controls.sv
+# The shared 68000 side (ours, written for this core): the 68000, its bus owner, the fetch unit, the work RAM and the
+# sound, with each board's I/O by its registered flag
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/board/t2_board.sv
+# High scores: ToaplanV25's score layout, walk and file from TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826
+# rtl/toaplanv25 (GPL-3.0-or-later), patched HK, H1, H2, H3, S (rtl/platform/score/tv/patches); t2_score ours
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/score/tv/toaplan_score_layout.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/score/tv/toaplan_score_walk.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/score/tv/toaplan_score_file.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/platform/score/t2_score.sv
+# Debug build only: instantiated under T2_DEBUG (the Arcade-Toaplan2_dbg revision); a release build elaborates neither
+# The recorder's format 2 taps: the probe package before its users, then the board's probe (combinational only)
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/debug/t2_probe_pkg.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/debug/t2_probe.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/debug/t2_readback.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/debug/t2_rec.sv
+set_global_assignment -name SDC_FILE Arcade-Toaplan2.sdc
+set_global_assignment -name SYSTEMVERILOG_FILE Arcade-Toaplan2.sv

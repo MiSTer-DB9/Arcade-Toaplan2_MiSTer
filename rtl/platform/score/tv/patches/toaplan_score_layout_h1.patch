@@ -1,0 +1,46 @@
+diff --git a/rtl/platform/score/tv/toaplan_score_layout.sv b/rtl/platform/score/tv/toaplan_score_layout.sv
+index 42540939ac8de0b99e30937bc4db9833947174f0..52f7ce3ea72ad4f1811f1260e77826118c3fd677 100644
+--- a/rtl/platform/score/tv/toaplan_score_layout.sv
++++ b/rtl/platform/score/tv/toaplan_score_layout.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_score_layout.sv lines 1-92, TheJesusFish, GPL-3.0-or-later.
+-// Modified: the work-RAM limit keyed to this core's board ids, 64 KB on boards 0 and 1, else 16 KB (HK; patches/toaplan_score_layout_hk.patch).
++// Modified: the work-RAM limit keyed to this core's board ids, 64 KB on boards 0 and 1, else 16 KB (HK; patches/toaplan_score_layout_hk.patch); each line's first and last byte offset out, for a write test per line (H1; patches/toaplan_score_layout_h1.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Version, range count, board, reserved, 32-bit set/media ID, then six bytes
+ // per range: work-RAM offset, length, first/last initialization sentinels.
+@@ -16,7 +16,8 @@ module toaplan_score_layout (
+     output logic [14:0] first_word, last_word,
+     output logic [15:0] range_offset,
+     output logic [8:0]  range_length,
+-    output logic [7:0]  range_first, range_last
++    output logic [7:0]  range_first, range_last,
++    output logic [63:0] line_lo, line_hi    // H1: each line's first and last byte offset
+ );
+     logic receiving, bad;
+     logic [5:0] next_address;
+@@ -26,6 +27,7 @@ module toaplan_score_layout (
+     logic [3:0][15:0] offsets;
+     logic [3:0][8:0] lengths;
+     logic [3:0][7:0] firsts,lasts;
++    logic [3:0][15:0] ends;    // H1: each line's last byte offset
+     wire [16:0] limit = board_id==3'd0 || board_id==3'd1 ? 17'h10000 : 17'h04000;    // HK: TP-024 and TP-033 64 KB, else 16 KB
+     wire [16:0] limit_next = {1'b0,offset}+{1'b0,length};
+     wire [16:0] final_byte = limit_next-17'd1;
+@@ -34,6 +36,8 @@ module toaplan_score_layout (
+     assign range_length = lengths[query];
+     assign range_first = firsts[query];
+     assign range_last = lasts[query];
++    assign line_lo = offsets;    // H1
++    assign line_hi = ends;       // H1
+ 
+     always_ff @(posedge clk) begin
+         if (reset || invalidate || (download && !receiving)) begin
+@@ -75,6 +79,7 @@ module toaplan_score_layout (
+                                     lengths[records[1:0]] <= length[8:0];
+                                     firsts[records[1:0]] <= first;
+                                     lasts[records[1:0]] <= data;
++                                    ends[records[1:0]] <= final_byte[15:0];    // H1
+                                     score_bytes <= bytes_next[8:0];
+                                     if (offset[15:1]<first_word) first_word <= offset[15:1];
+                                     if (final_byte[15:1]>last_word) last_word <= final_byte[15:1];

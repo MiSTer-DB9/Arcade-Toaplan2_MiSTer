@@ -1,0 +1,41 @@
+diff --git a/rtl/platform/score/tv/toaplan_score_file.sv b/rtl/platform/score/tv/toaplan_score_file.sv
+index 547c9b9204763c7e6f87790e3381118047a6e0e8..d1fa38ea2329a1a7e5cbaa04bb39b9d8fd542ec5 100644
+--- a/rtl/platform/score/tv/toaplan_score_file.sv
++++ b/rtl/platform/score/tv/toaplan_score_file.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_score_file.sv lines 1-140, TheJesusFish, GPL-3.0-or-later.
+-// Modified: a restore walk that does not match, or an abandoned hold, is a failure; after four in a boot no scan runs, so the table is never marked restored and the file's bank is left alone (H3; patches/toaplan_score_file_h3.patch).
++// Modified: a restore walk that does not match, or an abandoned hold, is a failure; after four in a boot no scan runs, so the table is never marked restored and the file's bank is left alone (H3; patches/toaplan_score_file_h3.patch); the score word for save states, {bank valid, restore pending, initialized}, and its load (S; patches/toaplan_score_file_s.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Optional index-2 tail: HSC1, big-endian title ID, and declared score bytes.
+ // FixEight keeps its legacy 128-byte EEPROM at the front of the file.
+@@ -22,6 +22,9 @@ module toaplan_score_file (
+     output logic        walk_start, walk_restore, walk_check_guards,
+     input  logic        walk_done, walk_matched, capture,
+     input  logic        abandon,    // H3: the hold not granted in time, or the walk stalled under it
++    input  logic        st_load,    // S: the score word of a save-state slot
++    input  logic [1:0]  st_in,      // S: {restore pending, initialized} as saved
++    output logic [2:0]  st_word,    // S: {bank valid, restore pending, initialized}
+     input  logic [7:0]  walk_offset, capture_data,
+     output logic [7:0]  walk_data
+ );
+@@ -52,6 +55,7 @@ module toaplan_score_file (
+     assign walk_restore = apply;
+     assign walk_check_guards = !initialized;
+     assign hold_request = state==ACQUIRE || state==APPLY;
++    assign st_word = {valid, restore_pending, initialized};    // S
+     assign upload_data = !tx || !valid || !layout_valid || local_addr>={18'd0,file_bytes} ?
+                          8'd0 : local_addr<27'd8 ? header_byte : host_q;
+ 
+@@ -154,6 +158,11 @@ module toaplan_score_file (
+                 default: state <= IDLE;
+             endcase
+             if (live && restore_initialized) initialized <= restored_initialized;
++            if (live && st_load) begin    // S: a slot taken before its table was ready restores again
++                state <= IDLE;
++                initialized <= st_in[0];
++                restore_pending <= valid && (st_in[1] || !st_in[0]);
++            end
+         end
+     end
+ endmodule

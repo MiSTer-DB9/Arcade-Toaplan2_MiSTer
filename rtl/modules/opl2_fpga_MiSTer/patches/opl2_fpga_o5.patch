@@ -1,0 +1,211 @@
+diff --git a/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv b/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
+index 6ab99dd..3e8fa4f 100644
+--- a/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
++++ b/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/opl2_fpga.sv lines 1-107, Greg Taylor, LGPL-3.0-or-later.
+-// Modified: patches O3, O4 of Arcade-Toaplan1_MiSTer ba9ce36 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Modified: patches O3, O4 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Arcade-Toaplan2MD patch O5: prescaler_rst clears the free-running timer prescaler, word 16C on the state port (PLAN D38)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: state port (halt, read and write of every state element) (PLAN 7.8 M2)
+ // Toaplan1MD Phase 8 boot alignment: boot_rst holds the sample clock at 0
+ /*******************************************************************************
+@@ -54,6 +55,7 @@ module opl2_fpga
+     input wire clk_dac, // only used if INSTANTIATE_SAMPLE_DAC_CDC is set
+     input wire ic_n, // reset, clk_host domain
+     input wire boot_rst, // core reset, clk domain: sample clock held at 0 (Phase 8)
++    input wire prescaler_rst, // O5: board reset, clk domain, not /IC: clears the timer prescaler
+     input wire cs_n, // clk_host domain
+     input wire rd_n, // clk_host domain
+     input wire wr_n, // clk_host domain
+@@ -69,8 +71,9 @@ module opl2_fpga
+     //           80-95, A0-A8, B0-B8 D5-D0, BD, C0-C8 D3-D0, E0-F5 D1-D0; others 0); a write acts as a register write
+     //   100-111 envelope {state[12:9], level[8:0]}, 120-131 phase accumulator, 140-151 feedback {older, newer} (per slot)
+     //   160 envelope timer, 161 {eg_state, eg_add, eg_timer_lo}, 162 tremolo {first, sample count, position},
+-    //   163 vibrato counter, 164 noise, 165 {tc, hh} phase, 166/167 timer 1/2 {count[23:16], tick}, 168 {ft2, ft1},
+-    //   169 sample clock (read only), 16A last sample (a write re-sends it to the DAC side), 16B address latch
++    //   163 vibrato counter, 164 noise, 165 {tc, hh} phase, 166/167 timer 1/2 {count[23:16], start[0]}, 168 {ft2, ft1},
++    //   169 sample clock (read only), 16A last sample (a write re-sends it to the DAC side), 16B address latch,
++    //   16C timer prescaler (O5)
+     input wire ss_halt, // halt at the next idle point of the sample clock; held until released
+     output logic ss_frozen, // halted: no sample, no timer tick; reads and writes act only now
+     input wire [8:0] ss_a,
+diff --git a/rtl/modules/opl2_fpga_MiSTer/src/timer.sv b/rtl/modules/opl2_fpga_MiSTer/src/timer.sv
+index 6de6c41..1ae844b 100644
+--- a/rtl/modules/opl2_fpga_MiSTer/src/timer.sv
++++ b/rtl/modules/opl2_fpga_MiSTer/src/timer.sv
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/timer.sv lines 1-112, Greg Taylor, LGPL-3.0-or-later.
+-// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Arcade-Toaplan2MD patch O5: steps from the free-running prescaler; ST1 taken at a sample event, ST2 at once (PLAN D38)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: no tick while halted, count and tick counter on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -49,54 +50,42 @@
+ module timer
+     import opl2_pkg::*;
+ #(
+-    parameter real TIMER_TICK_INTERVAL = 0 // time in seconds
++    parameter START_AT_EVENT = 1 // O5: 1 = start bit latched at a sample event (ST1), 0 = taken at once (ST2) (LLE)
+ ) (
+     input wire clk,
+     input wire reset,
+     input wire [REG_TIMER_WIDTH-1:0] timer_reg,
+     input wire start_timer,
++    input wire smp, // O5: a sample event (the prescaler counts these; none while halted)
++    input wire step, // O5: the prescaler carries into this timer at this event
+     input wire ss_stall, // M2: halted (no tick)
+-    input wire ss_wt, // M2: state write of {count, tick counter}
++    input wire ss_wt, // M2: state write of {count, start latch} (O5)
+     input wire [31:0] ss_d,
+-    output logic [31:0] ss_t, // M2: {count[23:16], tick counter}
++    output logic [31:0] ss_t, // M2: {count[23:16], start latch[0]} (O5)
+     output logic timer_overflow_pulse = 0
+ );
+-    localparam int TICK_TIMER_COUNT_VALUE = CLK_FREQ*TIMER_TICK_INTERVAL;
+-
+-    logic [$clog2(TICK_TIMER_COUNT_VALUE)-1:0] tick_counter = 0;
+-    logic tick_pulse = 0;
++    logic tick_pulse;
+     logic [REG_TIMER_WIDTH-1:0] timer = 0;
++    logic start_q; // O5: the start bit the timer runs on
++    logic start_now;
+     logic start_timer_set_pulse;
+ 
+     /*
+-     * Detect when start_timer is initially set, use it to reset the timer value
+-     * back to timer_reg. Also if start_timer is not set clock will not run.
++     * O5: the start bit is taken at a sample event (or at once) and held while halted; a 0-to-1 change loads
++     * timer_reg and takes no step; a step uses the start bit held before the event (LLE fmopl2.c a61c464).
+      */
+-    edge_detector #(
+-        .EDGE_LEVEL(1),
+-        .CLK_DLY(0)
+-    ) start_timer_edge_detect (
+-        .clk(clk),
+-        .clk_en(1'b1),
+-        .in(start_timer),
+-        .edge_detected(start_timer_set_pulse)
+-    );
+-
+-    always_comb tick_pulse = tick_counter == TICK_TIMER_COUNT_VALUE - 1 && !ss_stall;
++    always_comb start_now = ss_stall || (START_AT_EVENT && !smp) ? start_q : start_timer;
++    always_comb start_timer_set_pulse = start_now && !start_q;
++    always_comb tick_pulse = smp && step && start_q;
+ 
+     always_ff @(posedge clk) begin
+-        if (start_timer) begin
+-            if (tick_pulse || start_timer_set_pulse)
+-                tick_counter <= 0;
+-            else if (!ss_stall)
+-                tick_counter <= tick_counter + 1;
+-        end
++        start_q <= start_now;
+ 
+         if (ss_wt)
+-            tick_counter <= ss_d[$bits(tick_counter)-1:0];
++            start_q <= ss_d[0];
+ 
+         if (reset)
+-            tick_counter <= 0;
++            start_q <= 0;
+     end
+ 
+     /*
+@@ -119,7 +108,7 @@ module timer
+             timer <= 0;
+     end
+ 
+-    always_comb ss_t = {8'd0, timer, 16'(tick_counter)};
++    always_comb ss_t = {8'd0, timer, 15'd0, start_q};
+ 
+     always_ff @(posedge clk)
+         timer_overflow_pulse <= (timer == 2**REG_TIMER_WIDTH - 1) && tick_pulse;
+diff --git a/rtl/modules/opl2_fpga_MiSTer/src/timers.sv b/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+index 55283a5..230c19f 100644
+--- a/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
++++ b/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/timers.sv lines 1-154, Greg Taylor, LGPL-3.0-or-later.
+-// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Arcade-Toaplan2MD patch O5: the free-running timer prescaler, sample events since the board reset (PLAN D38)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: 04 with D7 = 1 keeps D0-D6; timers on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -55,6 +56,8 @@ module timers
+     output logic irq_n = 0,
+     output logic [REG_FILE_DATA_WIDTH-1:0] status,
+     input wire force_timer_overflow, // comes from trick_sw_detection logic
++    input wire sample_valid, // O5: a sample left the channels (the prescaler counts these)
++    input wire prescaler_rst, // O5: board reset, not /IC: clears the prescaler
+     input wire ss_stall, // M2 state port: halted, write strobe, word address and data, read data
+     input wire ss_wr,
+     input wire [8:0] ss_a,
+@@ -75,6 +78,22 @@ module timers
+     logic irq;
+     logic irq_n_pre_synced;
+     logic [31:0] ss_t1, ss_t2;
++    logic [3:0] prescaler; // O5: sample events, free-running (LLE lfo_cnt): timer 1 steps on 4, timer 2 on 16
++    logic smp;
++
++    // O5: a sample event, none while halted (a state write of word 16A re-sends a sample)
++    always_comb smp = sample_valid && !ss_stall;
++
++    always_ff @(posedge clk) begin
++        if (smp)
++            prescaler <= prescaler + 1'd1;
++
++        if (ss_wr && ss_a == 9'h16C)
++            prescaler <= ss_d[3:0];
++
++        if (prescaler_rst)
++            prescaler <= 0;
++    end
+ 
+     always_ff @(posedge clk) begin
+         irq_rst <= 0; // irq_rst gets pulsed, does not stay high
+@@ -108,12 +127,14 @@ module timers
+     end
+ 
+     timer #(
+-        .TIMER_TICK_INTERVAL(TIMER1_TICK_INTERVAL)
++        .START_AT_EVENT(1)
+     ) timer1_inst (
+         .clk,
+         .reset,
+         .timer_reg(timer1),
+         .start_timer(st1),
++        .smp,
++        .step(prescaler[1:0] == 2'b11),
+         .ss_stall,
+         .ss_wt(ss_wr && ss_a == 9'h166),
+         .ss_d,
+@@ -122,12 +143,14 @@ module timers
+     );
+ 
+     timer #(
+-        .TIMER_TICK_INTERVAL(TIMER2_TICK_INTERVAL)
++        .START_AT_EVENT(0)
+     ) timer2_inst (
+         .clk,
+         .reset,
+         .timer_reg(timer2),
+         .start_timer(st2),
++        .smp,
++        .step(prescaler == 4'hF),
+         .ss_stall,
+         .ss_wt(ss_wr && ss_a == 9'h167),
+         .ss_d,
+@@ -177,6 +200,7 @@ module timers
+         9'h166:  ss_q_tm = ss_t1;
+         9'h167:  ss_q_tm = ss_t2;
+         9'h168:  ss_q_tm = {30'd0, ft2, ft1};
++        9'h16C:  ss_q_tm = {28'd0, prescaler};
+         default: ss_q_tm = 32'd0;
+         endcase
+ 

@@ -1,0 +1,379 @@
+diff --git a/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv b/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
+index 3e8fa4f..a618821 100644
+--- a/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
++++ b/rtl/modules/opl2_fpga_MiSTer/src/opl2_fpga.sv
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/opl2_fpga.sv lines 1-107, Greg Taylor, LGPL-3.0-or-later.
+-// Modified: patches O3, O4 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5 (PHASE5_PIPIBIBIS_PLAN 12.1); see patches/.
++// Modified: patches O3, O4 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5, O8 (PHASE5_PIPIBIBIS_PLAN 12.1, PHASE6_TEKIPAKI_PLAN 12; O8 the state-map comment only); see patches/.
+ // Arcade-Toaplan2MD patch O5: prescaler_rst clears the free-running timer prescaler, word 16C on the state port (PLAN D38)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: state port (halt, read and write of every state element) (PLAN 7.8 M2)
+ // Toaplan1MD Phase 8 boot alignment: boot_rst holds the sample clock at 0
+@@ -73,7 +73,7 @@ module opl2_fpga
+     //   160 envelope timer, 161 {eg_state, eg_add, eg_timer_lo}, 162 tremolo {first, sample count, position},
+     //   163 vibrato counter, 164 noise, 165 {tc, hh} phase, 166/167 timer 1/2 {count[23:16], start[0]}, 168 {ft2, ft1},
+     //   169 sample clock (read only), 16A last sample (a write re-sends it to the DAC side), 16B address latch,
+-    //   16C timer prescaler (O5)
++    //   16C timer prescaler (O5), 16D O8's /IRQ timing and register-4 write point
+     input wire ss_halt, // halt at the next idle point of the sample clock; held until released
+     output logic ss_frozen, // halted: no sample, no timer tick; reads and writes act only now
+     input wire [8:0] ss_a,
+diff --git a/rtl/modules/opl2_fpga_MiSTer/src/timers.sv b/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+index a043a12..f4affb3 100644
+--- a/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
++++ b/rtl/modules/opl2_fpga_MiSTer/src/timers.sv
+@@ -1,8 +1,9 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/timers.sv lines 1-154, Greg Taylor, LGPL-3.0-or-later.
+-// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5, O7 (PHASE5_PIPIBIBIS_PLAN 12.1, PHASE6_TEKIPAKI_PLAN 12); see patches/.
++// Modified: patch O3 of Arcade-Toaplan1_MiSTer ba9ce36 and our O5, O7, O8 (PHASE5_PIPIBIBIS_PLAN 12.1, PHASE6_TEKIPAKI_PLAN 12); see patches/.
+ // Arcade-Toaplan2MD patch O5: the free-running timer prescaler, sample events since the board reset (PLAN D38)
+ // Arcade-Toaplan2MD patch O7: a set mask bit clears its timer flag continuously, as YM3812-LLE (PLAN D50)
++// Arcade-Toaplan2MD patch O8: flags, /IRQ and register 4's write point at YM3812-LLE's points, in t2_opl2_irq (PLAN D46, D52)
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: 04 with D7 = 1 keeps D0-D6; timers on the state port (PLAN 7.8 M2)
+ /*******************************************************************************
+ #   +html+<pre>
+@@ -59,6 +60,10 @@ module timers
+     input wire force_timer_overflow, // comes from trick_sw_detection logic
+     input wire sample_valid, // O5: a sample left the channels (the prescaler counts these)
+     input wire prescaler_rst, // O5: board reset, not /IC: clears the prescaler
++    input wire cs_n, // O8: the host pins (clk_host = clk)
++    input wire wr_n,
++    input wire address,
++    input wire [REG_FILE_DATA_WIDTH-1:0] din,
+     input wire ss_stall, // M2 state port: halted, write strobe, word address and data, read data
+     input wire ss_wr,
+     input wire [8:0] ss_a,
+@@ -81,6 +86,12 @@ module timers
+     logic [31:0] ss_t1, ss_t2;
+     logic [3:0] prescaler; // O5: sample events, free-running (LLE lfo_cnt): timer 1 steps on 4, timer 2 on 16
+     logic smp;
++    logic set1, set2, clr; // O8: the flag set and clear terms (O8's at LLE's calls, else upstream's)
++    logic mt1_nx, mt2_nx; // O8: the mask bits as this clock's edge leaves them
++    logic reg4_now; // a register-4 write with D7 = 0 lands at once (else at O8's write point)
++    logic o8_set1, o8_set2, o8_clr, o8_wr4, o8_irq_n;
++    logic [3:0] o8_wr4_d;
++    logic [31:0] o8_ss_q;
+ 
+     // O5: a sample event, none while halted (a state write of word 16A re-sends a sample)
+     always_comb smp = sample_valid && !ss_stall;
+@@ -96,6 +107,9 @@ module timers
+             prescaler <= 0;
+     end
+ 
++    // O8 (D52): the host's register-4 writes land at O8's write point; the state port's at once
++    always_comb reg4_now = !(O8_LLE_IRQ && O8_LLE_REG4) || (ss_wr && !ss_a[8]);
++
+     always_ff @(posedge clk) begin
+         irq_rst <= 0; // irq_rst gets pulsed, does not stay high
+ 
+@@ -108,7 +122,7 @@ module timers
+ 
+             if (opl2_reg_wr.address == 4) begin
+                 irq_rst <= opl2_reg_wr.data[7];
+-                if (!opl2_reg_wr.data[7]) begin // D7 (IRQ RESET) = 1: D0-D6 ignored (manual p.12)
++                if (!opl2_reg_wr.data[7] && reg4_now) begin // D7 (IRQ RESET) = 1: D0-D6 ignored (manual p.12)
+                     mt1 <= opl2_reg_wr.data[6];
+                     mt2 <= opl2_reg_wr.data[5];
+                     st2 <= opl2_reg_wr.data[1];
+@@ -117,6 +131,9 @@ module timers
+             end
+         end
+ 
++        if (O8_LLE_IRQ && O8_LLE_REG4 && o8_wr4)
++            {mt1, mt2, st2, st1} <= o8_wr4_d; // O8 (D52): register 4 at LLE's write point
++
+         if (reset) begin
+             timer1 <= 0;
+             timer2 <= 0;
+@@ -159,11 +176,59 @@ module timers
+         .timer_overflow_pulse(timer2_overflow_pulse)
+     );
+ 
++    // O8: the flags and /IRQ on YM3812-LLE's call grid (t2_opl2_irq); off, the upstream terms
++    generate
++    if (O8_LLE_IRQ) begin : g_o8
++        t2_opl2_irq o8 (
++            .clk,
++            .reset,
++            .ss_stall,
++            .smp,
++            .ovf1(timer1_overflow_pulse),
++            .ovf2(timer2_overflow_pulse),
++            .ft1,
++            .ft2,
++            .cs_n,
++            .wr_n,
++            .a0(address),
++            .din({din[7:5], din[1:0]}),
++            .sel4(opl2_reg_wr.address == 4),
++            .set1(o8_set1),
++            .set2(o8_set2),
++            .clr(o8_clr),
++            .wr4(o8_wr4),
++            .wr4_d(o8_wr4_d),
++            .irq_n(o8_irq_n),
++            .ss_wr,
++            .ss_a,
++            .ss_d,
++            .ss_q(o8_ss_q)
++        );
++    end else begin : g_no_o8
++        always_comb begin
++            {o8_set1, o8_set2, o8_clr, o8_wr4, o8_irq_n} = 5'b00001;
++            o8_wr4_d = 4'd0;
++            o8_ss_q = 32'd0;
++        end
++    end
++    if (O8_LLE_IRQ && INSTANTIATE_MASTER_HOST_CDC) begin : g_o8_cdc
++        o8_needs_clk_host_equal_to_clk refuse (); // O8 runs on clk with the host pins: no CDC build
++    end
++    endgenerate
++
++    always_comb begin
++        set1 = O8_LLE_IRQ ? o8_set1 : timer1_overflow_pulse || force_timer_overflow;
++        set2 = O8_LLE_IRQ ? o8_set2 : timer2_overflow_pulse;
++        clr = O8_LLE_IRQ ? o8_clr : irq_rst;
++        mt1_nx = O8_LLE_IRQ && O8_LLE_REG4 && o8_wr4 ? o8_wr4_d[3] : mt1;
++        mt2_nx = O8_LLE_IRQ && O8_LLE_REG4 && o8_wr4 ? o8_wr4_d[2] : mt2;
++    end
++
+     always_ff @(posedge clk) begin
+-        if ((timer1_overflow_pulse || force_timer_overflow) && !mt1)
++        if (set1 && !mt1_nx)
+             ft1 <= 1;
+ 
+-        if (timer2_overflow_pulse && !mt2)
++        if (set2 && !mt2_nx)
+             ft2 <= 1;
+ 
+         if (ss_wr && ss_a == 9'h168) begin
+@@ -171,10 +236,10 @@ module timers
+             ft2 <= ss_d[1];
+         end
+ 
+-        if (mt1) ft1 <= 0; // O7: a set mask bit clears its flag (LLE)
+-        if (mt2) ft2 <= 0;
++        if (mt1_nx) ft1 <= 0; // O7: a set mask bit clears its flag (LLE)
++        if (mt2_nx) ft2 <= 0;
+ 
+-        if (reset || irq_rst) begin
++        if (reset || clr) begin
+             ft1 <= 0;
+             ft2 <= 0;
+         end
+@@ -186,7 +251,9 @@ module timers
+         irq_n_pre_synced <= !irq;
+ 
+     generate
+-    if (INSTANTIATE_MASTER_HOST_CDC)
++    if (O8_LLE_IRQ)
++        always_comb irq_n = o8_irq_n;
++    else if (INSTANTIATE_MASTER_HOST_CDC)
+         synchronizer synchronizer_irq (
+             .clk(clk_host),
+             .in(irq_n_pre_synced),
+@@ -205,12 +272,13 @@ module timers
+         9'h167:  ss_q_tm = ss_t2;
+         9'h168:  ss_q_tm = {30'd0, ft2, ft1};
+         9'h16C:  ss_q_tm = {28'd0, prescaler};
++        9'h16D:  ss_q_tm = o8_ss_q; // O8's state
+         default: ss_q_tm = 32'd0;
+         endcase
+ 
+     always_comb begin
+         status = 0;
+-        status[7] = irq;
++        status[7] = O8_LLE_IRQ ? !o8_irq_n : irq; // O8: the /IRQ pin's level
+         status[6] = ft1;
+         status[5] = ft2;
+     end
+diff --git a/rtl/sound/opl2_pkg.sv b/rtl/sound/opl2_pkg.sv
+index b9aec93..87a3c6f 100644
+--- a/rtl/sound/opl2_pkg.sv
++++ b/rtl/sound/opl2_pkg.sv
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: LGPL-3.0-or-later
+ // Core-side package for opl2_fpga_MiSTer 063fcb9: the YM3812 at phiM 3.375 MHz on the 81 MHz clk_sys (PHASE5_PIPIBIBIS_PLAN 5.5).
+-// From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/opl2_pkg.sv (Greg Taylor) by way of Arcade-Toaplan1_MiSTer ba9ce36 rtl/opl2_pkg.sv (9e58698a); clock values ours.
++// From gtaylormb/opl2_fpga_MiSTer 063fcb9 src/opl2_pkg.sv (Greg Taylor) by way of Arcade-Toaplan1_MiSTer ba9ce36 rtl/opl2_pkg.sv (9e58698a); clock values and the O8 switches ours.
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -58,6 +58,8 @@ package opl2_pkg;
+     localparam INSTANTIATE_SAMPLE_DAC_CDC = 0; // the sample stays in clk_sys, where the audio path runs
+     localparam INSTANTIATE_TRICK_SW_DETECTION = 0; // not used
+     localparam NUM_LEDS = 0; // not used
++    localparam bit O8_LLE_IRQ = 1'b1; // patch O8: the timer flags and /IRQ at YM3812-LLE's points (PLAN D46)
++    localparam bit O8_LLE_REG4 = 1'b1; // patch O8: register 4's D7 = 0 bits at LLE's write point, with O8_LLE_IRQ (PLAN D52)
+ 
+     /*
+      * do not change below this line
+diff --git a/rtl/sound/t2_opl2_irq.sv b/rtl/sound/t2_opl2_irq.sv
+new file mode 100644
+index 0000000..696c208
+--- /dev/null
++++ b/rtl/sound/t2_opl2_irq.sv
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// opl2_fpga patch O8: the YM3812's timer-flag and /IRQ edges and register 4's write point on YM3812-LLE's call grid (PLAN D46, D52).
++`default_nettype none
++module t2_opl2_irq (
++    input  logic        clk,
++    input  logic        reset,          // opl2_fpga's /IC reset
++    input  logic        ss_stall,       // M2: halted, nothing moves
++    input  logic        smp,            // a sample event: the next clock starts the chip's internal cycle (phase 0)
++    input  logic        ovf1,           // timer overflow pulses (phase 0)
++    input  logic        ovf2,
++    input  logic        ft1,            // the timer flags as they stand
++    input  logic        ft2,
++    input  logic        cs_n,           // the host pins (clk_host = clk)
++    input  logic        wr_n,
++    input  logic        a0,
++    input  logic [4:0]  din,            // D7 D6 D5 D1 D0
++    input  logic        sel4,           // register 4 is the selected register
++    output logic        set1,           // this clock's edge is a call that sets FT1 unless masked (LLE t1_of[1])
++    output logic        set2,
++    output logic        clr,            // this clock's edge is a call that clears the flags (LLE reg_sel4_rst)
++    output logic        wr4,            // this clock's edge is a call that writes register 4 (LLE reg_sel4_wr)
++    output logic [3:0]  wr4_d,          // {MT1, MT2, ST2, ST1}
++    output logic        irq_n,          // the /IRQ pin
++    input  logic        ss_wr,          // M2 state port: word 16D
++    input  logic [8:0]  ss_a,
++    input  logic [31:0] ss_d,
++    output logic [31:0] ss_q
++);
++    localparam logic [8:0] SS_WORD = 9'h16D;
++
++    logic [3:0] cnt;                    // clocks into the current call (0-11)
++    logic [2:0] k;                      // the current call: phase 12 * k of the 96-clock internal cycle
++    logic       pend1, pend2;           // an overflow in this internal cycle (LLE t1_of[0], t2_of[0])
++    logic       of1, of2;               // LLE t1_of[1], t2_of[1]
++    logic       sr;                     // LLE write1_sr
++    logic [5:0] lat;                    // LLE write1_latch[0..5]; lat[5] is write1
++    logic       q_rst;                  // the data write selects register 4 with D7 = 1
++    logic       q_wr;                   // the data write selects register 4 with D7 = 0
++    logic [3:0] q_d;                    // its D6 D5 D1 D0
++    logic       pin_n;                  // the /IRQ pin
++    logic       call;
++    logic [2:0] kn;
++    logic       wrd;
++    logic       sr_n;
++    logic [5:0] lat_n;
++    logic       of1_n, of2_n;
++    logic       ld;
++
++    always_comb ld = ss_wr && ss_a == SS_WORD;
++
++    // the call grid: a call every 12 clocks, restarted at phase 0 by each sample event
++    always_comb begin
++        call = !ss_stall && (smp || cnt == 4'd11);
++        kn = smp ? 3'd0 : k + 3'd1;
++    end
++
++    always_ff @(posedge clk) begin
++        if (call) begin
++            cnt <= 4'd0;
++            k <= kn;
++        end else if (!ss_stall)
++            cnt <= cnt + 4'd1;
++
++        if (ld) {k, cnt} <= ss_d[6:0];
++
++        if (reset) begin
++            cnt <= 4'd0;
++            k <= 3'd0;
++        end
++    end
++
++    // the data-strobe pipeline (LLE write1_sr, write1_latch): mclk1 at odd calls, mclk2 at even, clk1 at 0-1, clk2 at 4-5
++    always_comb begin
++        wrd = !cs_n && !wr_n && a0;
++        sr_n = lat[5] ? 1'b0 : (wrd ? 1'b1 : sr);
++        lat_n = lat;
++        if (kn[0])
++            lat_n[1] = lat[0];
++        else begin
++            lat_n[0] = sr_n;
++            lat_n[2] = lat[1];
++        end
++        if (kn[2:1] == 2'd0)
++            lat_n[4] = lat[3];
++        if (kn[2:1] == 2'd2) begin
++            lat_n[3] = lat_n[2];
++            lat_n[5] = lat[4];
++        end
++    end
++
++    always_ff @(posedge clk) begin
++        if (call) begin
++            sr <= sr_n;
++            lat <= lat_n;
++            if (wrd) begin
++                q_rst <= sel4 && din[4];
++                q_wr <= sel4 && !din[4];
++                q_d <= din[3:0];
++            end
++        end
++
++        if (ld) {q_d, q_wr, q_rst, lat, sr} <= ss_d[23:11];
++
++        if (reset) begin
++            sr <= 1'b0;
++            lat <= 6'd0;
++            q_rst <= 1'b0;
++            q_wr <= 1'b0;
++            q_d <= 4'd0;
++        end
++    end
++
++    // the overflow: taken at the phase-48 call (clk2), held for one internal cycle
++    always_comb begin
++        of1_n = kn == 3'd4 ? pend1 : of1;
++        of2_n = kn == 3'd4 ? pend2 : of2;
++    end
++
++    always_ff @(posedge clk) begin
++        if (call) begin
++            of1 <= of1_n;
++            of2 <= of2_n;
++            if (kn == 3'd4) begin
++                pend1 <= 1'b0;
++                pend2 <= 1'b0;
++            end
++        end
++
++        if (ovf1) pend1 <= 1'b1;
++        if (ovf2) pend2 <= 1'b1;
++
++        if (ld) {of2, of1, pend2, pend1} <= ss_d[10:7];
++
++        if (reset) begin
++            pend1 <= 1'b0;
++            pend2 <= 1'b0;
++            of1 <= 1'b0;
++            of2 <= 1'b0;
++        end
++    end
++
++    // the pin: at each call, from the flags the previous call left
++    always_ff @(posedge clk) begin
++        if (call) pin_n <= !(ft1 || ft2);
++
++        if (ld) pin_n <= ss_d[24];
++
++        if (reset) pin_n <= 1'b1;
++    end
++
++    always_comb begin
++        set1 = call && of1_n;
++        set2 = call && of2_n;
++        clr = call && lat_n[5] && q_rst;
++        wr4 = call && lat_n[5] && q_wr;
++        wr4_d = q_d;
++        irq_n = pin_n;
++        ss_q = ss_a == SS_WORD ? {7'd0, pin_n, q_d, q_wr, q_rst, lat, sr, of2, of1, pend2, pend1, k, cnt} : 32'd0;
++    end
++endmodule
++`default_nettype wire

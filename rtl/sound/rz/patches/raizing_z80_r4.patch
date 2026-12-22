@@ -1,0 +1,37 @@
+diff --git a/rtl/sound/rz/raizing_z80.sv b/rtl/sound/rz/raizing_z80.sv
+index 9e8fc78..66d23a5 100644
+--- a/rtl/sound/rz/raizing_z80.sv
++++ b/rtl/sound/rz/raizing_z80.sv
+@@ -1,5 +1,5 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/sound/raizing_sound.sv lines 1780-1998, TheJesusFish, BSD-3-Clause.
+-// Modified: patch R3 (Z180 in, Z_MCE out, no refresh MREQ at Z180 = 1); see patches/.
++// Modified: patches R3 (Z180 in, Z_MCE out, no refresh MREQ at Z180 = 1) and R4 (no T80 enable on the clock after a register restore); see patches/.
+ // SPDX-License-Identifier: BSD-3-Clause
+ // The raizing_z80 module below is distributed under BSD-3-Clause.
+ // T80 wrapper: T80s-style bus strobes, canonical-boundary hold, register-image restore via REG/DIR.
+@@ -50,6 +50,7 @@ module raizing_z80 #(
+     reg [CW-1:0] canonical_timer;
+     reg [RW-1:0] restore_timer;
+     reg pending_ei;
++    reg dirset_q;
+     wire private_bus=restore_phase!=RUN;
+     assign restore_busy=private_bus;
+     wire core_reset=reset || restore_phase==RESET_CORE;
+@@ -68,7 +69,7 @@ module raizing_z80 #(
+     wire stop_now=(ordinary_stop && boundary) || (acquire && canonical_boundary);
+     wire private_complete=restore_phase==INJECT_JP && private_progress==3 &&
+         mc==1 && ts==2 && int_cycle_n && core_address==restore_image[79:64];
+-    wire cpu_cen=cen && ((restore_phase==RUN && !(hold_latched && !acquire) && !stop_now) ||
++    wire cpu_cen=cen && !dirset_q && ((restore_phase==RUN && !(hold_latched && !acquire) && !stop_now) ||
+         (restore_phase==INJECT_JP && !private_complete));
+     wire [7:0] private_data=core_address==16'd1 ? restore_image[71:64] :
+         core_address==16'd2 ? restore_image[79:72] : 8'hc3;
+@@ -111,6 +112,8 @@ module raizing_z80 #(
+         .Z180(Z180),.Z_MCE(Z_MCE)
+     );
+ 
++    // R4: the clock after a DIRSet load gives the T80 no enable.
++    always @(posedge clk) dirset_q<=register_restore;
+     always @(posedge clk) begin
+         if(core_reset || !nmi_n) nmi_rearmed<=0;
+         else if(cen && nmi_rearmed!=3) nmi_rearmed<=nmi_rearmed+1'b1;

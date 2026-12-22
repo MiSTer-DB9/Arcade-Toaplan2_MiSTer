@@ -1,0 +1,205 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index acef720..c69edd5 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -58,9 +58,13 @@ parameter INTERPOL=0; // 0 = no interpolator
+ parameter SAMPLE=0;   // 0 = output 48 kHz at sample pin
+                       // 1 = output actual sample rate (set by SS pin and internal interpolator)
+ parameter RST_ALL=1;  // 1 = reset clears every register
+-parameter INCL_STOP=1; // 1 = the stop byte's low nibble plays
++parameter PHRASE_END=2; // 0 = the stop byte's high nibble plays, 1 = both its nibbles play,
++                        // 2 = it is not played, the last value is held two samples and busy falls at the next sample
+ parameter TRX_RESTART=1; // 1 = per-voice stops, a start to a busy voice ignored, a replaced voice restarts clean
+ parameter STATUS_SHEET=1; // 1 = status bits timed as the data sheet's start and stop figures
++// synthesis translate_off
++initial if( PHRASE_END < 0 || PHRASE_END > 2 ) $fatal(1, "jt6295: PHRASE_END must be 0, 1 or 2");
++// synthesis translate_on
+ 
+ wire        cen_sr;  // sampling rate
+ wire        cen_sr4, cen_sr4b; // 4x sampling rate
+@@ -76,7 +80,7 @@ wire [ 7:0] ch_data, ctrl_data;
+ wire [ 3:0] data0, data1, data2, data3, pipe_data;
+ wire [ 3:0] att, pipe_att;
+ wire        ctrl_ok, ctrl_cs, zero;
+-wire        pipe_en;
++wire        pipe_en, pipe_hold;
+ wire signed [11:0] pipe_snd;
+ wire        wr_last, wr_cmd;
+ wire [ 3:0] sheet_status;
+@@ -106,7 +110,7 @@ end
+ assign auto_ss_data_out = state_timing | state_rom | state_ctrl | state_serial | state_adpcm | state_acc | state_status;
+ assign auto_ss_ack      = ack_timing | ack_rom | ack_ctrl | ack_serial | ack_adpcm | ack_acc | ack_status;
+ 
+-t2_oki_status u_status(
++t2_oki_status #(.END_AT_SAMPLE(PHRASE_END == 2)) u_status(
+     .clk                    ( clk           ),
+     .rst                    ( rst           ),
+     .state_freeze           ( normal_freeze ),
+@@ -221,7 +225,7 @@ jt6295_ctrl #(.RST_ALL(RST_ALL), .TRX_RESTART(TRX_RESTART)) u_ctrl(
+     .auto_ss_ack            ( ack_ctrl )
+ );
+ 
+-jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP), .TRX_RESTART(TRX_RESTART)) u_serial(
++jt6295_serial #(.RST_ALL(RST_ALL), .PHRASE_END(PHRASE_END), .TRX_RESTART(TRX_RESTART)) u_serial(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen        ( cen_sr        ),
+@@ -243,6 +247,7 @@ jt6295_serial #(.RST_ALL(RST_ALL), .INCL_STOP(INCL_STOP), .TRX_RESTART(TRX_RESTA
+     .pipe_en    ( pipe_en       ),
+     .pipe_att   ( pipe_att      ),
+     .pipe_data  ( pipe_data     ),
++    .pipe_hold  ( pipe_hold     ),
+     .state_freeze           ( normal_freeze ),
+     .auto_ss_rd             ( auto_ss_rd    ),
+     .auto_ss_wr             ( auto_ss_wr    ),
+@@ -260,6 +265,7 @@ jt6295_adpcm u_adpcm(
+     .cen        ( cen_sr4       ),
+     // serialized data
+     .en         ( pipe_en       ),
++    .hold       ( pipe_hold     ),
+     .att        ( pipe_att      ),
+     .data       ( pipe_data     ),
+     .sound      ( pipe_snd      ),
+diff --git a/rtl/modules/jt6295/hdl/jt6295_adpcm.v b/rtl/modules/jt6295/hdl/jt6295_adpcm.v
+index a7b7bd4..db93980 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_adpcm.v
++++ b/rtl/modules/jt6295/hdl/jt6295_adpcm.v
+@@ -24,6 +24,7 @@ module jt6295_adpcm(
+     input                    clk,
+     input                    cen,
+     input                    en,
++    input                    hold,      // keep the voice's previous value
+     input             [ 3:0] att,
+     input             [ 3:0] data,
+     output reg signed [11:0] sound,
+@@ -124,15 +125,15 @@ always @(posedge clk, posedge rst ) begin
+     end
+ end
+ 
+-wire en_V;
++wire en_V, hold_V;
+ 
+-jt6295_sh_rst #(.WIDTH(1), .STAGES(4) ) u_enable
++jt6295_sh_rst #(.WIDTH(2), .STAGES(4) ) u_enable
+ (
+     .rst    ( rst       ),
+     .clk    ( clk       ),
+     .clk_en ( cen       ),
+-    .din    ( en        ),
+-    .drop   ( en_V      ),
++    .din    ( { hold, en }     ),
++    .drop   ( { hold_V, en_V } ),
+     .state_freeze           ( state_freeze  ),
+     .auto_ss_rd             ( auto_ss_rd    ),
+     .auto_ss_wr             ( auto_ss_wr    ),
+@@ -179,6 +180,7 @@ always @(*) begin
+                         { {2{snd_out[11]}}, snd_out } + { 2'd0, qn_V };
+     ov_V  = |(unlim_V[13:12] ^ {2{unlim_V[11]}});
+     snd_V = !en_V ? 12'd0 :
++           hold_V ? snd_out :
+              ov_V ? {unlim_V[13],{11{~unlim_V[13]}}} : unlim_V[11:0]; // clamp
+ end
+ 
+diff --git a/rtl/modules/jt6295/hdl/jt6295_serial.v b/rtl/modules/jt6295/hdl/jt6295_serial.v
+index 809f015..59221b1 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_serial.v
++++ b/rtl/modules/jt6295/hdl/jt6295_serial.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1, TRX_RESTART=1)(
++module jt6295_serial #(parameter RST_ALL=1, PHRASE_END=2, TRX_RESTART=1)(
+     input               rst,
+     input               clk,
+     input               cen,
+@@ -41,6 +41,7 @@ module jt6295_serial #(parameter RST_ALL=1, INCL_STOP=1, TRX_RESTART=1)(
+     output reg          pipe_en,
+     output reg [ 3:0]   pipe_att,
+     output reg [ 3:0]   pipe_data,
++    output reg          pipe_hold,
+     // state access at device auto_ss_base_device_idx, the voice registers at +1
+     input               state_freeze,
+     input               auto_ss_rd,
+@@ -59,14 +60,15 @@ wire        ack_cnt;
+ reg  [31:0] local_state;
+ reg         local_ack;
+ 
+-localparam CSRW = 18+19+4+1;
++localparam CSRW = 2+18+19+4+1;
+ 
+ reg  [ 3:0] ch;
+ wire [ 3:0] att_in, att_out;
+-wire [18:0] cnt, cnt_next, cnt_in;
++wire [18:0] cnt, cnt_next, cnt_in, cnt_inc;
+ wire [17:0] ch_end, stop_in, stop_out;
++wire [ 1:0] hold_in, hold_out;
+ wire        update, accept_start;
+-wire        over, busy_in, busy_out, cont;
++wire        over, busy_in, busy_out, cont, at_stop, last;
+ reg         up_start, up_stop;
+ 
+ // current channel
+@@ -140,17 +142,25 @@ assign zero     = ch[0];
+ // TRX_RESTART: a start to a busy voice is taken only with that voice's stop in the same slot
+ assign accept_start = TRX_RESTART ? (up_start & (~busy_out | up_stop)) : up_start;
+ assign update   = accept_start | up_stop;
+-// INCL_STOP: play both nibbles of the stop byte, no step past the last
+-assign cont     = INCL_STOP ? (busy_out & (cnt < {stop_out, 1'b1})) : (busy_out & ~over);
+-assign cnt_next = cont      ? cnt+19'd1 : cnt;
++// PHRASE_END: 0 the stop byte ends the phrase after its high nibble, 1 after its low nibble, 2 before it
++assign cnt_inc  = cnt + 19'd1;
++assign at_stop  = PHRASE_END == 2 && cnt[18:1] == stop_out;
++assign last     = cnt[0] && cnt_inc[18:1] == stop_out;
++assign cont     = PHRASE_END == 2 ? (busy_out & ~at_stop & ~last) :
++                  PHRASE_END == 1 ? (busy_out & (cnt < {stop_out, 1'b1})) : (busy_out & ~over);
++assign cnt_next = cont      ? cnt_inc : cnt;
+ assign stop_in  = accept_start ? stop_addr : stop_out;
+ assign cnt_in   = accept_start ? {start_addr, 1'b0} : cnt_next;
+ assign att_in   = accept_start ? att : att_out;
+ assign busy_in  = update    ? (TRX_RESTART ? accept_start : (up_start & ~up_stop)) : cont;
++// PHRASE_END 2: the last value is held two more samples; a start or a stop taken ends the hold
++assign hold_in  = (PHRASE_END != 2 || update) ? 2'd0 :
++                  (hold_out != 2'd0) ? hold_out - 2'd1 :
++                  (busy_out & last) ? 2'd2 : 2'd0;
+ 
+ wire [CSRW-1:0] csr_in, csr_out;
+-assign csr_in = { stop_in, cnt_in, att_in, busy_in };
+-assign {stop_out, cnt, att_out, busy_out } = csr_out;
++assign csr_in = { hold_in, stop_in, cnt_in, att_in, busy_in };
++assign {hold_out, stop_out, cnt, att_out, busy_out } = csr_out;
+ assign rom_addr = cnt[18:1];
+ assign over     = rom_addr >= stop_out;
+ 
+@@ -178,9 +188,11 @@ always @(posedge clk, posedge rst) begin
+         pipe_data<= 4'd0;
+         pipe_en  <= 1'b0;
+         pipe_att <= 4'd0;
++        pipe_hold<= 1'b0;
+     end else if( state_write ) begin
+         if( auto_ss_state_idx == 16'd0 ) begin
+             pipe_att <= auto_ss_data_in[15:12]; pipe_data <= auto_ss_data_in[19:16]; pipe_en <= auto_ss_data_in[20];
++            pipe_hold <= auto_ss_data_in[25];
+         end
+     end else if( cen4 && !state_freeze ) begin
+         // data
+@@ -188,7 +200,9 @@ always @(posedge clk, posedge rst) begin
+         // attenuation
+         pipe_att  <= att_out;
+         // busy / enable; TRX_RESTART: one disabled slot clears a replaced voice's predictor
+-        pipe_en   <= busy_out & ~(TRX_RESTART && accept_start);
++        // PHRASE_END 2: the stop byte's slot disabled, a holding voice enabled with its hold flag
++        pipe_en   <= ((busy_out & ~at_stop) | (hold_out != 2'd0)) & ~(TRX_RESTART && accept_start);
++        pipe_hold <= hold_out != 2'd0;
+     end
+ end
+ 
+@@ -198,7 +212,7 @@ always @(*) begin
+     local_ack   = 1'b0;
+     if( auto_ss_rd && device_match && auto_ss_state_idx == 16'd0 ) begin
+         local_ack   = 1'b1;
+-        local_state = { 7'd0, stop_ack, pipe_en, pipe_data, pipe_att, busy, ack, ch };
++        local_state = { 6'd0, pipe_hold, stop_ack, pipe_en, pipe_data, pipe_att, busy, ack, ch };
+     end
+ end
+ assign auto_ss_data_out = local_state | state_cnt;

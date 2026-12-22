@@ -1,0 +1,27 @@
+--- a/rtl/platform/toaplan_sdram.sv
++++ b/rtl/platform/toaplan_sdram.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_sdram.sv lines 1-124, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: ports preload_read and preload_q reach i_PRELOAD_RD and o_PRELOAD_DO; release builds tie preload_read to 0.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_sdram #(
+     parameter int INIT_PAUSE=20000,
+@@ -11,6 +11,8 @@
+     input  logic                 preload, preload_write,
+     input  logic [25:0]          preload_addr,
+     input  logic [15:0]          preload_data,
++    input  logic                 preload_read,
++    output logic [15:0]          preload_q,
+     output logic                 initialized, preload_busy,
+     input  logic                 cpu_request,
+     output logic                 cpu_ready,
+@@ -104,7 +106,7 @@
+     ) ram (
+         .i_CLK(clk),.i_RST_n(!rst),.i_RFSH(refresh),.o_INIT_DONE(initialized),
+         .i_PRELOAD(preload),.i_PRELOAD_A(preload_addr),.i_PRELOAD_DI(preload_data),
+-        .i_PRELOAD_WR(preload_write),.i_PRELOAD_RD(1'b0),.o_PRELOAD_BUSY(preload_busy),
++        .i_PRELOAD_WR(preload_write),.i_PRELOAD_RD(preload_read),.o_PRELOAD_BUSY(preload_busy),.o_PRELOAD_DO(preload_q),
+         .i_SLOT0_A({5'd0,cpu_burst_addr}),.i_SLOT0_RD(slot_read[0]),.o_SLOT0_BUSY(slot_busy[0]),
+         .o_SLOT0_RDY(slot_done[0]),.o_SLOT0_DO(slot_cpu),
+         .i_SLOT1_A({6'd0,oki_addr[17:1]}),.i_SLOT1_RD(slot_read[1]),.o_SLOT1_BUSY(slot_busy[1]),

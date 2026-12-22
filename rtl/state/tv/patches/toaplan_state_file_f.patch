@@ -1,0 +1,182 @@
+--- toaplan_state_file.sv
++++ toaplan_state_file.sv
+@@ -1,10 +1,10 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_state_file.sv lines 1-187, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: the header words and their positions from t2_state_pkg (F1), a pass-1 tap with a refusal code per check
++// (F2), a bound on every wait and a failure exit (F3); see patches/toaplan_state_file_f.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_file #(
+     parameter [28:0] BASE = 29'h07c00000, // 0x3e000000 in byte addresses
+-    parameter integer SLOT_BITS = 19, // log2 of 64-bit words in each slot
+-    parameter [31:0] SCHEMA = 32'd1
++    parameter integer SLOT_BITS = 19 // log2 of 64-bit words in each slot
+ ) (
+     input  wire clk, reset,
+     input  wire command, save,
+@@ -27,10 +27,23 @@
+     output wire [28:0] mem_addr,
+     output wire [63:0] mem_data,
+     input  wire mem_ready, mem_response,
+-    input  wire [63:0] mem_result
++    input  wire [63:0] mem_result,
++    // F2: each payload word of the verify pass, and the checker's verdict at its end
++    output wire chk_valid,
++    output wire [SLOT_BITS-1:0] chk_index,
++    output wire [63:0] chk_word,
++    input  wire chk_refuse,
++    input  wire [7:0] chk_code,
++    output reg  [7:0] reject_code,
++    // F3: the stream's fault, and the failure exit (fail_live: after the first live write)
++    input  wire stream_fault,
++    output reg  failed, fail_live
+ );
+-    localparam [63:0] SIGNATURE = {SCHEMA,32'h53565054}; // "TPVS" on disk
+-    localparam [SLOT_BITS-1:0] FIRST_WORD = 3;
++    localparam [63:0] SIGNATURE = {t2_state_pkg::SCHEMA, t2_state_pkg::MAGIC};
++    localparam [SLOT_BITS-1:0] FIRST_WORD = SLOT_BITS'(t2_state_pkg::H_PAYLOAD);
++    localparam [SLOT_BITS-1:0] W_CONTROL = SLOT_BITS'(t2_state_pkg::H_CONTROL);
++    localparam [SLOT_BITS-1:0] W_SIGNATURE = SLOT_BITS'(t2_state_pkg::H_SIGNATURE);
++    localparam [SLOT_BITS-1:0] W_CHECK = SLOT_BITS'(t2_state_pkg::H_CHECK);
+     localparam [SLOT_BITS-1:0] MAX_WORDS = {SLOT_BITS{1'b1}} - 2'd2;
+     typedef enum logic [3:0] {
+         IDLE, READ_WORD, RECEIVE, WAIT_HOLD, CAPTURE, WRITE_WORD,
+@@ -44,6 +57,17 @@
+     reg [31:0] id, marker, crc, check_crc;
+     reg [63:0] word_data;
+     reg [2:0] byte_count;
++    reg [25:0] wait_t;    // F3: clocks in the current wait
++    reg wrote;            // F3: pass 2 has issued a live write
++    wire waiting = phase == READ_WORD || phase == RECEIVE || phase == WRITE_WORD || phase == WRITE_SIGNATURE ||
++                   phase == WRITE_CHECK || phase == PUBLISH || phase == WAIT_HOLD || phase == CAPTURE ||
++                   phase == APPLY_WORD;
++    wire [25:0] bound = (phase == WAIT_HOLD || phase == CAPTURE || phase == APPLY_WORD) ? 26'h3FFFFFF :
++                        26'(t2_state_pkg::DDR_BOUND);   // F3: the stream's waits behind the transport's own bounds
++    wire timeout = waiting && wait_t == bound;
++    assign chk_valid = phase == RECEIVE && mem_response && !saving && !applying && addr >= FIRST_WORD;
++    assign chk_index = index;
++    assign chk_word = mem_result;
+ 
+     // DDR returns a read on a later cycle and preserves accepted write order.
+     assign busy = phase != IDLE;
+@@ -72,16 +96,35 @@
+     wire [31:0] crc_next = crc8(crc,word_data[7:0]);
+ 
+     always @(posedge clk) begin
++        if (reset || !waiting || (phase == READ_WORD && mem_ready) || (phase == RECEIVE && mem_response) ||
++            (phase == CAPTURE && capture_valid) || (phase == APPLY_WORD && restore_ready)) wait_t <= 26'd0;
++        else wait_t <= wait_t + 26'd1;
++    end
++
++    always @(posedge clk) begin
+         done <= 0;
+         rejected <= 0;
++        failed <= 0;
+         if (reset) begin
+             phase <= IDLE;
+             saving <= 0;
+             applying <= 0;
++            wrote <= 0;
++            fail_live <= 0;
++            reject_code <= 8'd0;
++        end else if (timeout || (stream_fault && (phase == CAPTURE || phase == APPLY_WORD))) begin
++            // F3: a wait past its bound or a stream fault ends the attempt; nothing is published
++            failed <= 1;
++            fail_live <= wrote;
++            wrote <= 0;
++            phase <= IDLE;
+         end else case (phase)
+             IDLE: if (command) begin
+-                if (payload_words == 0 || payload_words > MAX_WORDS) rejected <= 1;
+-                else begin
++                if (payload_words == 0 || payload_words > MAX_WORDS) begin
++                    rejected <= 1;
++                    reject_code <= t2_state_pkg::INFO_OTHER_VER;
++                end else begin
++                    wrote <= 0;
+                     saving <= save;
+                     applying <= 0;
+                     slot_base <= BASE | (29'(slot) << SLOT_BITS);
+@@ -96,30 +139,33 @@
+             READ_WORD: if (mem_ready) phase <= RECEIVE;
+             RECEIVE: if (mem_response) begin
+                 case (addr)
+-                    0: if (saving) begin
++                    W_CONTROL: if (saving) begin
+                         marker <= mem_result[31:0] + 32'd1;
+                         addr <= FIRST_WORD;
+                         phase <= WAIT_HOLD;
+                     end else if (mem_result[63:32] == size32) begin
+-                        addr <= 1;
++                        addr <= W_SIGNATURE;
+                         phase <= READ_WORD;
+                     end else begin
+                         rejected <= 1;
++                        reject_code <= mem_result[63:32] == 32'd0 ? t2_state_pkg::INFO_EMPTY : t2_state_pkg::INFO_OTHER_VER;
+                         phase <= IDLE;
+                     end
+-                    1: if (mem_result == SIGNATURE) begin
+-                        addr <= 2;
++                    W_SIGNATURE: if (mem_result == SIGNATURE) begin
++                        addr <= W_CHECK;
+                         phase <= READ_WORD;
+                     end else begin
+                         rejected <= 1;
++                        reject_code <= t2_state_pkg::INFO_OTHER_VER;
+                         phase <= IDLE;
+                     end
+-                    2: if (mem_result[63:32] == id) begin
++                    W_CHECK: if (mem_result[63:32] == id) begin
+                         check_crc <= mem_result[31:0];
+                         addr <= FIRST_WORD;
+                         phase <= READ_WORD;
+                     end else begin
+                         rejected <= 1;
++                        reject_code <= t2_state_pkg::INFO_OTHER_GAME;
+                         phase <= IDLE;
+                     end
+                     default: begin
+@@ -146,9 +192,13 @@
+                         addr <= addr + 1'd1;
+                         phase <= saving ? CAPTURE : READ_WORD;
+                     end else if (saving) begin
+-                        addr <= 1;
++                        addr <= W_SIGNATURE;
+                         phase <= WRITE_SIGNATURE;
+-                    end else if (~crc_next == check_crc) begin
++                    end else if (~crc_next != check_crc) begin
++                        rejected <= 1;
++                        reject_code <= t2_state_pkg::INFO_BAD_DATA;
++                        phase <= IDLE;
++                    end else if (!chk_refuse) begin
+                         // Only the second pass may write live state. The host
+                         // fills the slots at launch, never during a transaction.
+                         applying <= 1;
+@@ -157,11 +207,13 @@
+                         phase <= WAIT_HOLD;
+                     end else begin
+                         rejected <= 1;
++                        reject_code <= chk_code;
+                         phase <= IDLE;
+                     end
+                 end
+             end
+             APPLY_WORD: if (restore_ready) begin
++                wrote <= 1;
+                 if (index == words - 1'd1) begin
+                     done <= 1;
+                     phase <= IDLE;
+@@ -172,11 +224,11 @@
+                 end
+             end
+             WRITE_SIGNATURE: if (mem_ready) begin
+-                addr <= 2;
++                addr <= W_CHECK;
+                 phase <= WRITE_CHECK;
+             end
+             WRITE_CHECK: if (mem_ready) begin
+-                addr <= 0;
++                addr <= W_CONTROL;
+                 phase <= PUBLISH;
+             end
+             PUBLISH: if (mem_ready) begin

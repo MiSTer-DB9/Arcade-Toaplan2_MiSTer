@@ -1,0 +1,30 @@
+diff --git a/rtl/board/tv/toaplan_text.sv b/rtl/board/tv/toaplan_text.sv
+index 11be374..109b4e7 100644
+--- a/rtl/board/tv/toaplan_text.sv
++++ b/rtl/board/tv/toaplan_text.sv
+@@ -1,5 +1,6 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_text.sv lines 1-173, TheJesusFish, GPL-3.0-or-later.
+-// Modified: under parameter TP024, TP-024's decode, the line-select and line-scroll sizes (T12) and its raster (T4); see patches/.
++// Modified: under parameter TP024, TP-024's decode, the line-select and line-scroll sizes (T12), its raster (T4) and the reverse-pose
++// text origin (T13); see patches/.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // TP-026 RAM adapter for the independent Raizing text producer and scanout.
+ module toaplan_text #(
+@@ -109,6 +110,8 @@ module toaplan_text #(
+     // TP-024: 263 lines; publish at the line's last x, 345.
+     localparam logic [8:0] LAST_Y = TP024 ? 9'd262 : 9'd261;
+     localparam logic [8:0] PUB_X  = TP024 ? 9'd345 : 9'd431;
++    // TP-024: the reverse pose's text origin, the forward origin mirrored (512 - 43).
++    localparam logic [8:0] REV_X  = TP024 ? 9'd469 : 9'd319;
+     wire [8:0] next_y = y==LAST_Y ? 9'd0 : y+9'd1;
+     wire start = !rst && pixel_ce && x==0 && next_y<9'd240;
+     wire publish = !rst && pixel_ce && x==PUB_X && next_y<9'd240;
+@@ -124,7 +127,7 @@ module toaplan_text #(
+     end
+     assign fault = producer_fault || scanout_fault || missed_start;
+ 
+-    txrow_engine #(.POSE1_XOFF(9'd43),.POSE0_XOFF(9'd319)) producer (
++    txrow_engine #(.POSE1_XOFF(9'd43),.POSE0_XOFF(REV_X)) producer (
+         .clk(clk),.rst(rst),.drain(1'b0),.flush(1'b0),.idle(),.busy(),.proto_err(producer_fault),
+         .line_valid(start && scanout_ready),.line_ready(producer_ready),.line_y(next_y),.line_job({7'd0,next_y}),
+         .sel_req_valid(sel_req),.sel_req_ready(1'b1),.sel_req_addr(sel_addr),

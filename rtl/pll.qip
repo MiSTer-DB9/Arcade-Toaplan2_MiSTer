@@ -1,0 +1,2 @@
+# Core PLL (module and instance pll), reached through sys/pll_q17.qip.
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) platform/t2_pll.sv]

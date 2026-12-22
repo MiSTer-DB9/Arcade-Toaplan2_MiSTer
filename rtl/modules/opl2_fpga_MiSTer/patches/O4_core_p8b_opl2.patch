@@ -1,0 +1,45 @@
+diff -ru --strip-trailing-cr src_pM3_dsp/rtl/opl2_fpga_MiSTer/src/clk_div.sv src_p8_boot/rtl/opl2_fpga_MiSTer/src/clk_div.sv
+--- src_pM3_dsp/rtl/opl2_fpga_MiSTer/src/clk_div.sv	2026-11-27 03:42:16.869086200 -0600
++++ src_p8_boot/rtl/opl2_fpga_MiSTer/src/clk_div.sv	2026-11-27 14:52:50.294935200 -0600
+@@ -1,4 +1,5 @@
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: halt at a fixed idle phase for the state port (PLAN 7.8 M2)
++// Toaplan1MD Phase 8 boot alignment: counter held at 0 while boot_rst is high
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -50,6 +51,7 @@
+     parameter SS_PHASE = 0 // M2: counter value a halt waits for (operator and channel pipelines idle)
+ )(
+     input wire clk,
++    input wire boot_rst, // Phase 8: core reset, counter held at 0
+     input wire ss_halt, // M2: halt request
+     input wire [8:0] ss_a,
+     output logic clk_en = 0,
+@@ -65,7 +67,9 @@
+         ss_frz <= ss_stall;
+ 
+     always_ff @(posedge clk)
+-        if (!ss_stall) begin
++        if (boot_rst)
++            counter <= 0;
++        else if (!ss_stall) begin
+             if (counter == CLK_DIV_COUNT - 1)
+                 counter <= 0;
+             else
+diff -ru --strip-trailing-cr src_pM3_dsp/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv src_p8_boot/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv
+--- src_pM3_dsp/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv	2026-11-27 03:46:24.778580300 -0600
++++ src_p8_boot/rtl/opl2_fpga_MiSTer/src/opl2_fpga.sv	2026-11-27 14:52:50.294935200 -0600
+@@ -1,4 +1,5 @@
+ // opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: state port (halt, read and write of every state element) (PLAN 7.8 M2)
++// Toaplan1MD Phase 8 boot alignment: boot_rst holds the sample clock at 0
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+@@ -49,6 +50,7 @@
+     input wire clk_host, // if different from clk, set INSTANTIATE_MASTER_HOST_CDC to 1
+     input wire clk_dac, // only used if INSTANTIATE_SAMPLE_DAC_CDC is set
+     input wire ic_n, // reset, clk_host domain
++    input wire boot_rst, // core reset, clk domain: sample clock held at 0 (Phase 8)
+     input wire cs_n, // clk_host domain
+     input wire rd_n, // clk_host domain
+     input wire wr_n, // clk_host domain

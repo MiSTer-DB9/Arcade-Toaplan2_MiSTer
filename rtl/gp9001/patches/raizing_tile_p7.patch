@@ -1,0 +1,16 @@
+--- a/rtl/gp9001/rz/raizing_tile.sv
++++ b/rtl/gp9001/rz/raizing_tile.sv
+@@ -1,5 +1,7 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/video/raizing_tile.sv lines 1-959, TheJesusFish, GPL-3.0-or-later.
+-// Modified: per-line observation outputs (P5); see patches/raizing_tile_p5.patch.
++// Modified: per-line observation outputs (P5), default_nettype (P7); see patches/raizing_tile_p5.patch and
++// _p7.patch.
++`default_nettype none
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // GP9001 tile-row producer.
+ 
+@@ -965,3 +967,4 @@
+         end
+     end endgenerate
+ endmodule
++`default_nettype wire

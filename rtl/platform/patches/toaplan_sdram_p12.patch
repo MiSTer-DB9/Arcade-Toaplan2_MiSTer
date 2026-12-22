@@ -1,0 +1,63 @@
+diff --git a/rtl/platform/toaplan_sdram.sv b/rtl/platform/toaplan_sdram.sv
+index 21a5543..e22b17a 100644
+--- a/rtl/platform/toaplan_sdram.sv
++++ b/rtl/platform/toaplan_sdram.sv
+@@ -1,12 +1,13 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_sdram.sv lines 1-124, TheJesusFish, GPL-3.0-or-later.
+-// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9); the refresh frame-locked by frame_sync (P10); ikautil's W7 lookahead registers on (P11).
++// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9); the refresh frame-locked by frame_sync (P10); ikautil's W7 lookahead registers on (P11); the M6295 lane's address width a parameter, 19 bits for a banked sample ROM (P12).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_sdram #(
+     parameter int INIT_PAUSE=20000,
+     parameter int CAP_DELAY=1,
+     parameter int CPU_WORDS=2,
+     parameter int CPU_SET_BITS=9,
+-    parameter int FETCH_DIRECT=0             // 1: slot 0 is a four-word line for t2_prog_fetch, no program cache
++    parameter int FETCH_DIRECT=0,            // 1: slot 0 is a four-word line for t2_prog_fetch, no program cache
++    parameter int OKI_AW=18                  // P12: the M6295 lane's byte address bits (19: two 256 KB banks)
+ ) (
+     input  logic                 clk, rst, run, has_oki,
+     input  logic                 frame_sync,        // P10: the raster's frame start (tied 0: the upstream refresh)
+@@ -34,7 +35,7 @@ module toaplan_sdram #(
+     input  logic [2:0]           gfx_consume,
+     output logic [2:0][63:0]     gfx_data,
+     output logic [2:0][7:0]      gfx_response_tag,
+-    input  logic [17:0]          oki_addr,
++    input  logic [OKI_AW-1:0]    oki_addr,
+     output logic [7:0]           oki_data,
+     output logic                 oki_ok,
+     output logic [12:0]          sdram_a,
+@@ -88,18 +89,21 @@ module toaplan_sdram #(
+         );
+     end endgenerate
+ 
+-    logic [16:0] oki_requested, oki_cached;
++    generate if (OKI_AW != 18 && OKI_AW != 19) begin : oki_aw_bad   // P12: no such module, the build stops
++        toaplan_sdram_OKI_AW_must_be_18_or_19 u_refuse ();
++    end endgenerate
++    logic [OKI_AW-2:0] oki_requested, oki_cached;
+     logic [15:0] oki_word;
+     logic oki_valid;
+     wire oki_response;
+     wire [15:0] oki_reply;
+     wire oki_reset = io_reset || !has_oki;
+-    assign oki_ok = !oki_reset && oki_valid && oki_addr[17:1]==oki_cached;
++    assign oki_ok = !oki_reset && oki_valid && oki_addr[OKI_AW-1:1]==oki_cached;
+     assign oki_data = oki_addr[0] ? oki_word[15:8] : oki_word[7:0];
+     always_ff @(posedge clk) begin
+         if (oki_reset) oki_valid <= 1'b0;
+         else begin
+-            if (slot_read[1]) oki_requested <= oki_addr[17:1];
++            if (slot_read[1]) oki_requested <= oki_addr[OKI_AW-1:1];
+             if (oki_response) begin
+                 oki_cached <= oki_requested;
+                 oki_word <= oki_reply;
+@@ -132,7 +136,7 @@ module toaplan_sdram #(
+         .o_SLOT8_DST(slot_dst[8]),.o_SLOT9_DST(slot_dst[9]),.o_SLOT10_DST(slot_dst[10]),.o_SLOT11_DST(slot_dst[11]),
+         .i_SLOT0_A({5'd0,cpu_burst_addr}),.i_SLOT0_RD(slot_read[0]),.o_SLOT0_BUSY(slot_busy[0]),
+         .o_SLOT0_RDY(slot_done[0]),.o_SLOT0_DO(slot_cpu),
+-        .i_SLOT1_A({6'd0,oki_addr[17:1]}),.i_SLOT1_RD(slot_read[1]),.o_SLOT1_BUSY(slot_busy[1]),
++        .i_SLOT1_A(23'(oki_addr[OKI_AW-1:1])),.i_SLOT1_RD(slot_read[1]),.o_SLOT1_BUSY(slot_busy[1]),
+         .o_SLOT1_RDY(slot_done[1]),.o_SLOT1_DO(slot_oki),
+         .i_SLOT4_A(gfx_slot_addr[0]),.i_SLOT4_RD(slot_read[2]),.o_SLOT4_BUSY(slot_busy[2]),
+         .o_SLOT4_RDY(slot_done[2]),.o_SLOT4_DO(slot_gfx[0]),

@@ -1,0 +1,38 @@
+diff --git a/rtl/board/tv/toaplan_main_bus.sv b/rtl/board/tv/toaplan_main_bus.sv
+index edb8ba6..67c818f 100644
+--- a/rtl/board/tv/toaplan_main_bus.sv
++++ b/rtl/board/tv/toaplan_main_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_main_bus.sv lines 1-196, TheJesusFish, GPL-3.0-or-later.
+-// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch).
++// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // One outstanding transfer. Both responders must share the synchronous reset.
+ module toaplan_main_bus (
+@@ -113,6 +113,7 @@ module toaplan_main_bus (
+         end
+     end
+ 
++
+     // GP9001 cycles: N whole CPU clocks of wait, so no DTACK before 2N+1 phases after AS
+     logic [3:0] as_ph;
+     always_ff @(posedge clk) begin
+@@ -128,10 +129,14 @@ module toaplan_main_bus (
+     wire write_ack = !state_owns_bus && !as_n && !rw_n && !iack && !cpu_addr[23];
+     wire dtack_n = rst || !((read_ack || write_ack) && gp_ok);
+ 
+-    // the CPU's phases: the schedule's, plus repay phases for the waits beyond the board's
+-    t2_cpu_repay repay (.clk(clk), .rst(rst), .run(!hold_phases), .sched(phi1_en || phi2_en), .sched_phi2(phi2_en),
+-        .sched_next(phase_next), .as_n(as_n), .strobe_n({uds_n, lds_n}), .iack(iack),
+-        .dtack_n(state_owns_bus ? state_dtack_n : dtack_n), .board_waits(cpu_gp ? gp_n : 2'd0), .phi1(phi1), .phi2(phi2),
++    // fx68k samples DTACK at the phi2 after two phases with AS low, and at every second phase while it waits:
++    // withhold that phi2 while DTACK is high and the board would not be waiting (only the GP9001 window is the board's)
++    wire dtack_late = cpu_active && as_ph >= 4'd2 && !as_ph[0] && dtack_n && !(cpu_gp && !gp_ok);
++
++    // the CPU's phases: the schedule's, the DTACK-sampling phi2 held while DTACK is late, then repay phases for those held
++    t2_cpu_repay repay (.clk(clk), .rst(rst), .run(!hold_phases), .hold2(dtack_late), .sched(phi1_en || phi2_en),
++        .sched_phi2(phi2_en), .sched_next(phase_next), .as_n(as_n), .strobe_n({uds_n, lds_n}),
++        .dtack_n(state_owns_bus ? state_dtack_n : dtack_n), .phi1(phi1), .phi2(phi2),
+         .owed(repay_owed), .owed_max(repay_max), .n_repaid(repay_n), .st_load(repay_st_load), .st_in(repay_st_in),
+         .st_out(repay_st_out));
+     assign iack = !rst && !state_owns_bus && !as_n && fc==3'b111 && cpu_addr[23:4]==20'hfffff;

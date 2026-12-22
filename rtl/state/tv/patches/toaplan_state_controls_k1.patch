@@ -1,0 +1,70 @@
+--- toaplan_state_controls.sv
++++ toaplan_state_controls.sv
+@@ -1,5 +1,6 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_state_controls.sv lines 1-91, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: F1 loads and Alt+F1 saves the selected slot, F2-F4 unused, a save by key auto-increments as by pad, and a
++// command offered while unavailable is reported (K1); see patches/toaplan_state_controls_k1.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_controls (
+     input  logic        clk, reset, available,
+@@ -10,7 +11,8 @@
+     output logic [1:0]  selected_slot,
+     output logic        slot_update,
+     output logic        command_valid, command_load,
+-    output logic [1:0]  command_slot
++    output logic [1:0]  command_slot,
++    output logic        command_busy    // K1: a command offered while unavailable (one clock)
+ );
+     logic last_key, left_alt, right_alt;
+     logic [3:0] last_directions;
+@@ -21,18 +23,10 @@
+     wire [1:0] action = {menu_load,menu_save} & ~last_menu_action;
+     wire menu_change = menu_slot!=last_menu_slot;
+     wire [1:0] current_slot = menu_change ? menu_slot : selected_slot;
+-    logic key_slot_valid;
+-    logic [1:0] key_slot;
+-    always_comb begin
+-        key_slot_valid = 1'b1;
+-        case (ps2_key[8:0])
+-            9'h005: key_slot=2'd0; // F1-F4 load, Alt+F1-F4 save.
+-            9'h006: key_slot=2'd1;
+-            9'h004: key_slot=2'd2;
+-            9'h00c: key_slot=2'd3;
+-            default: begin key_slot=2'd0; key_slot_valid=1'b0; end
+-        endcase
+-    end
++    // K1: F1 loads, Alt+F1 saves, the selected slot
++    wire key_slot_valid = ps2_key[8:0] == 9'h005;
++    wire key_cmd = event_edge && ps2_key[9] && key_slot_valid;
++    wire pad_cmd = modifier && (direction == 4'b1000 || direction == 4'b0100);
+ 
+     always_ff @(posedge clk) begin
+         last_key <= ps2_key[10];
+@@ -41,6 +35,7 @@
+         last_menu_action <= {menu_load,menu_save};
+         slot_update <= 1'b0;
+         command_valid <= 1'b0;
++        command_busy <= !reset && !available && (action == 2'b01 || action == 2'b10 || key_cmd || pad_cmd);
+         if (reset) begin
+             {left_alt,right_alt} <= '0;
+             selected_slot <= menu_slot;
+@@ -59,12 +54,14 @@
+                         selected_slot <= current_slot+1'b1;
+                         slot_update <= 1'b1;
+                     end
+-                end else if (event_edge && ps2_key[9] && key_slot_valid) begin
++                end else if (key_cmd) begin
+                     command_valid <= 1'b1;
+                     command_load <= !(left_alt || right_alt);
+-                    command_slot <= key_slot;
+-                    selected_slot <= key_slot;
+-                    slot_update <= 1'b1;
++                    command_slot <= current_slot;
++                    if ((left_alt || right_alt) && auto_next) begin
++                        selected_slot <= current_slot+1'b1;
++                        slot_update <= 1'b1;
++                    end
+                 end else if (modifier) begin
+                     case (direction)
+                         4'b1000,4'b0100: begin

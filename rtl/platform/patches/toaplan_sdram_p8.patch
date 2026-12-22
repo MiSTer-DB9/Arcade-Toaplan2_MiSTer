@@ -1,0 +1,91 @@
+--- a/rtl/platform/toaplan_sdram.sv
++++ b/rtl/platform/toaplan_sdram.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_sdram.sv lines 1-124, TheJesusFish, GPL-3.0-or-later.
+-// Modified: ports preload_read and preload_q reach i_PRELOAD_RD and o_PRELOAD_DO; release builds tie preload_read to 0.
++// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_sdram #(
+     parameter int INIT_PAUSE=20000,
+@@ -20,14 +20,14 @@
+     output logic                 cpu_response,
+     input  logic                 cpu_consume,
+     output logic [15:0]          cpu_data,
+-    input  logic [1:0]           gfx_request,
+-    output logic [1:0]           gfx_ready,
+-    input  logic [1:0][21:0]     gfx_addr,
+-    input  logic [1:0][7:0]      gfx_tag,
+-    output logic [1:0]           gfx_response,
+-    input  logic [1:0]           gfx_consume,
+-    output logic [1:0][31:0]     gfx_data,
+-    output logic [1:0][7:0]      gfx_response_tag,
++    input  logic [2:0]           gfx_request,
++    output logic [2:0]           gfx_ready,
++    input  logic [2:0][21:0]     gfx_addr,
++    input  logic [2:0][7:0]      gfx_tag,
++    output logic [2:0]           gfx_response,
++    input  logic [2:0]           gfx_consume,
++    output logic [2:0][63:0]     gfx_data,
++    output logic [2:0][7:0]      gfx_response_tag,
+     input  logic [17:0]          oki_addr,
+     output logic [7:0]           oki_data,
+     output logic                 oki_ok,
+@@ -47,12 +47,12 @@
+         else refresh_count <= refresh_count+9'd1;
+     end
+     wire io_reset = rst || !run || !initialized || preload;
+-    wire [3:0] slot_read, slot_busy, slot_done;
++    wire [4:0] slot_read, slot_busy, slot_done;
+     wire [16*CPU_WORDS-1:0] slot_cpu;
+     wire [17:0] cpu_burst_addr;
+     wire [15:0] slot_oki;
+-    wire [1:0][31:0] slot_gfx;
+-    wire [1:0][22:0] gfx_slot_addr;
++    wire [2:0][63:0] slot_gfx;
++    wire [2:0][22:0] gfx_slot_addr;
+     toaplan_program_cache #(.WORDS(CPU_WORDS),.SET_BITS(CPU_SET_BITS)) cpu (
+         .clk(clk),.rst(io_reset),.request(cpu_request),.ready(cpu_ready),.address(cpu_addr),
+         .response(cpu_response),.consume(cpu_consume),.data(cpu_data),
+@@ -60,10 +60,10 @@
+         .slot_done(slot_done[0]),.slot_data(slot_cpu)
+     );
+     genvar g;
+-    generate for (g=0; g<2; g=g+1) begin : graphics
+-        // BL4 reads H0[a:a+1] then H1[a:a+1] at consecutive word addresses.
++    generate for (g=0; g<3; g=g+1) begin : graphics
++        // One BL4 read is one row of two neighbouring cells from both halves (t2_rom_layout).
+         assign gfx_slot_addr[g] = {1'b0,gfx_addr[g]};
+-        toaplan_rom_slot #(.WIDTH(32)) fetch (
++        toaplan_rom_slot #(.WIDTH(64)) fetch (
+             .clk(clk),.rst(io_reset),.request(gfx_request[g]),.ready(gfx_ready[g]),.req_tag(gfx_tag[g]),
+             .response(gfx_response[g]),.consume(gfx_consume[g]),.rsp_tag(gfx_response_tag[g]),.data(gfx_data[g]),
+             .slot_read(slot_read[2+g]),.slot_busy(slot_busy[2+g]),.slot_done(slot_done[2+g]),.slot_data(slot_gfx[g])
+@@ -96,12 +96,12 @@
+     );
+ 
+     // The upstream F95 schedule is used unchanged on the slower 81 MHz
+-    // physical clock. Four ROM clients occupy two mirror pairs on chip zero.
++    // physical clock. Five ROM clients occupy two mirror pairs on chip zero.
+     ikautil_sdram #(
+         .FREQ(95),.BL0(4),.BL1(4),.DQM_SHARED(1),.RFSHCNT(1),.INIT_PAUSE(INIT_PAUSE),.CAP_DELAY(CAP_DELAY),
+-        .SLOT0_DW(16*CPU_WORDS),.SLOT1_DW(16),.SLOT4_DW(32),.SLOT5_DW(32),
+-        .SLOT0_SA(23'd0),.SLOT1_SA(OKI_BASE[22:0]),.SLOT4_SA(GP0_BASE[22:0]),.SLOT5_SA(GP1_BASE[22:0]),
+-        .SLOT2_EN(0),.SLOT3_EN(0),.SLOT6_EN(0),.SLOT7_EN(0),
++        .SLOT0_DW(16*CPU_WORDS),.SLOT1_DW(16),.SLOT4_DW(64),.SLOT5_DW(64),.SLOT6_DW(64),
++        .SLOT0_SA(23'd0),.SLOT1_SA(OKI_BASE[22:0]),.SLOT4_SA(GP0_BASE[22:0]),.SLOT5_SA(GP1_BASE[22:0]),.SLOT6_SA(GP0_BASE[22:0]),
++        .SLOT2_EN(0),.SLOT3_EN(0),.SLOT6_EN(1),.SLOT7_EN(0),
+         .SLOT8_EN(0),.SLOT9_EN(0),.SLOT10_EN(0),.SLOT11_EN(0)
+     ) ram (
+         .i_CLK(clk),.i_RST_n(!rst),.i_RFSH(refresh),.o_INIT_DONE(initialized),
+@@ -115,8 +115,10 @@
+         .o_SLOT4_RDY(slot_done[2]),.o_SLOT4_DO(slot_gfx[0]),
+         .i_SLOT5_A(gfx_slot_addr[1]),.i_SLOT5_RD(slot_read[3]),.o_SLOT5_BUSY(slot_busy[3]),
+         .o_SLOT5_RDY(slot_done[3]),.o_SLOT5_DO(slot_gfx[1]),
++        .i_SLOT6_A(gfx_slot_addr[2]),.i_SLOT6_RD(slot_read[4]),.o_SLOT6_BUSY(slot_busy[4]),
++        .o_SLOT6_RDY(slot_done[4]),.o_SLOT6_DO(slot_gfx[2]),
+         .i_SLOT2_A(23'd0),.i_SLOT2_RD(1'b0),.i_SLOT3_A(23'd0),.i_SLOT3_RD(1'b0),
+-        .i_SLOT6_A(23'd0),.i_SLOT6_RD(1'b0),.i_SLOT7_A(23'd0),.i_SLOT7_RD(1'b0),
++        .i_SLOT7_A(23'd0),.i_SLOT7_RD(1'b0),
+         .i_SLOT8_A(23'd0),.i_SLOT8_RD(1'b0),.i_SLOT8_WR(1'b0),.i_SLOT8_DI(16'd0),
+         .i_SLOT9_A(23'd0),.i_SLOT9_RD(1'b0),.i_SLOT9_WR(1'b0),.i_SLOT9_DI(16'd0),
+         .i_SLOT10_A(23'd0),.i_SLOT10_RD(1'b0),.i_SLOT10_WR(1'b0),.i_SLOT10_DI(16'd0),

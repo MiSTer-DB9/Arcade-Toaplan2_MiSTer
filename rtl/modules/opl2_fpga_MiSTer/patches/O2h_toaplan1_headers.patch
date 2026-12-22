@@ -1,0 +1,35 @@
+--- a/src/calc_phase_inc.sv
++++ b/src/calc_phase_inc.sv
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: vibrato offset added to f_num before block shift (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+--- a/src/envelope_generator.sv
++++ b/src/envelope_generator.sv
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: tremolo enable delayed with the operator pipeline (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+--- a/src/phase_generator.sv
++++ b/src/phase_generator.sv
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: on key-on the phase is set and advanced in the same sample (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+--- a/src/tremolo.sv
++++ b/src/tremolo.sv
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: tremolo rewritten to the reference timing (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+ #
+--- a/src/vibrato.sv
++++ b/src/vibrato.sv
+@@ -1,3 +1,4 @@
++// opl2_fpga_MiSTer 063fcb9 + Toaplan1MD patch: vibrato rewritten to the chip rule (DEV_NOTES 2026-11-23)
+ /*******************************************************************************
+ #   +html+<pre>
+ #

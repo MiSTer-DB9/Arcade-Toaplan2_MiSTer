@@ -1,0 +1,589 @@
+diff -u a/T80.vhd b/T80.vhd
+--- a/T80.vhd	2026-11-26 20:50:46.624580100 -0600
++++ b/T80.vhd	2026-11-26 22:58:43.611922900 -0600
+@@ -124,7 +124,9 @@
+ 		REG        : out std_logic_vector(211 downto 0); -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
+ 
+ 		DIRSet     : in  std_logic := '0';
+-		DIR        : in  std_logic_vector(211 downto 0) := (others => '0') -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
++		DIR        : in  std_logic_vector(211 downto 0) := (others => '0'); -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
++		Z180       : in  std_logic := '0'; -- 1 => HD64180 states (Hitachi U94)
++		Z_MCE      : out std_logic         -- HD64180: this state ends a machine cycle (refresh point)
+ 	);
+ end T80;
+ 
+@@ -266,6 +268,19 @@
+ 
+ 	signal Really_Wait          : std_logic;
+ 
++	-- HD64180 mode
++	signal Z_Skip               : std_logic;
++	signal Z_M1T3               : std_logic;                    -- T3 of a fetch: 3-state M1 ends here
++	signal Z_IntBlk             : std_logic;                    -- no interrupt after DI, EI, LD A,I, LD A,R
++	signal MCycles_x            : std_logic_vector(2 downto 0);
++	signal RegAddrA_n           : std_logic_vector(2 downto 0);
++	signal RegAddrB_n           : std_logic_vector(2 downto 0);
++	signal RegAddrC_n           : std_logic_vector(2 downto 0);
++	signal RegAddrC_x           : std_logic_vector(2 downto 0);
++	signal ExWH_T               : std_logic;                    -- EX (SP),HL: HL write state
++	signal ExDH_T2              : std_logic;                    -- EX DE,HL: DE write state
++	signal Z_IOX                : std_logic;                    -- I/O address off chip (not 0000-007F): one wait
++
+ begin
+ 
+ 	REG <= IntE_FF2 & IntE_FF1 & IStatus & DOR & std_logic_vector(PC) & std_logic_vector(SP) & std_logic_vector(R) & I & Fp & Ap & F & ACC when Alternate = '0'
+@@ -346,7 +361,9 @@
+ 			Write       => Write_i,
+ 			R800_mode   => R800_mode,
+ 			No_PC       => No_PC,
+-			XYbit_undoc => XYbit_undoc);
++			XYbit_undoc => XYbit_undoc,
++			Z180        => Z180,
++			Z_Skip      => Z_Skip);
+ 
+ 	alu : T80_ALU
+ 		generic map(
+@@ -380,6 +397,21 @@
+ 
+ 	T_Res <= '1' when TState = unsigned(TStates) else '0';
+ 
++	-- HD64180: a 3-state fetch ends in T3, which then uses the new opcode's registers and cycle count
++	Z_M1T3 <= '1' when Z180 = '1' and MCycle = "001" and TState = 3 else '0';
++	-- machine-cycle ends: T3 of a bus cycle and each Ti (appendix D); INT0 Tw, DJNZ's Ti and RETI's re-fetch excluded
++	Z_MCE <= '1' when Z180 = '1' and (
++			(MCycle = "001" and ((IntCycle = '0' and TState >= 3 and not (ISet = "00" and IR = x"10" and TState = 4)) or
++				(IntCycle = '1' and ((IStatus = "01" and TState = 5) or (IStatus = "10" and TState >= 5) or (IStatus = "00" and TState >= 3))))) or
++			(MCycle /= "001" and (NoRead_i = '0' or Write_i = '1' or IORQ_i = '1') and TState >= 3) or
++			(MCycle /= "001" and NoRead_i = '1' and Write_i = '0' and IORQ_i = '0' and
++				not (ISet = "10" and IR = x"4D" and MCycle = "010" and TState /= 3 and TState /= 4 and TState /= 7)))
++		else '0';
++	MCycles_x <= MCycles_d when Z_M1T3 = '1' else MCycles;
++	Z_IntBlk <= Z180 and (SetDI or SetEI or (Special_LD(2) and not Special_LD(1)));
++	ExWH_T <= '1' when ExchangeWH = '1' and ((Z180 = '0' and TState = 4) or (Z180 = '1' and TState = 3)) else '0';
++	ExDH_T2 <= '1' when ExchangeDH = '1' and ((Z180 = '0' and TState = 4) or (Z180 = '1' and TState = 1 and MCycle = "001")) else '0';
++
+ 	NextIs_XY_Fetch <= '1' when XY_State /= "00" and XY_Ind = '0' and
+ 							((Set_Addr_To = aXY) or
+ 							(MCycle = "001" and IR = "11001011") or
+@@ -429,6 +461,7 @@
+ 			PreserveC_r <= '0';
+ 			XY_Ind <= '0';
+ 			I_RXDD <= '0';
++			Z_IOX <= '0';
+ 
+ 		elsif rising_edge(CLK_n) then
+ 
+@@ -483,13 +516,15 @@
+ 					Z16_r <= '0';
+ 				end if;
+ 
+-				if MCycle  = "001" and TState(2) = '0' then
++				if MCycle  = "001" and TState(2) = '0' and not (Z_M1T3 = '1' and T_Res = '1') then
+ 				-- MCycle = 1 and TState = 1, 2, or 3
+ 
+ 					if TState = 2 and Wait_n = '1' then
+ 						if Mode < 2 then
+-							A(7 downto 0) <= std_logic_vector(R);
+-							A(15 downto 8) <= I;
++							if Z180 = '0' then  -- HD64180: no refresh in the fetch
++								A(7 downto 0) <= std_logic_vector(R);
++								A(15 downto 8) <= I;
++							end if;
+ 							R(6 downto 0) <= R(6 downto 0) + 1;
+ 						end if;
+ 
+@@ -563,6 +598,9 @@
+ 							A(7 downto 0) <= WZ(7 downto 0);
+ 							PC(15 downto 8) <= unsigned(I);
+ 							PC(7 downto 0) <= unsigned(WZ(7 downto 0));
++						elsif Z_Skip = '1' then
++							A <= std_logic_vector(PC + 1);
++							PC <= PC + 1;
+ 						else
+ 							case Set_Addr_To is
+ 							when aXY =>
+@@ -587,6 +625,7 @@
+ 								end if;
+ 								A(7 downto 0) <= DI_Reg;
+ 								WZ <= (ACC & DI_Reg) + "1";
++								if ACC /= "00000000" or DI_Reg(7) = '1' then Z_IOX <= '1'; else Z_IOX <= '0'; end if;
+ 							when aSP =>
+ 								A <= std_logic_vector(SP);
+ 							when aBC =>
+@@ -596,6 +635,7 @@
+ 									A(7 downto 0) <= RegBusC(7 downto 0);
+ 								else
+ 									A <= RegBusC;
++									if RegBusC(15 downto 7) /= "000000000" then Z_IOX <= '1'; else Z_IOX <= '0'; end if;
+ 									if SetWZ = "01" then
+ 										WZ <= RegBusC + "1";
+ 									end if;
+@@ -698,13 +738,13 @@
+ 						if ISet = "01" and MCycle = "111" then
+ 							IR <= DInst;
+ 						end if;
+-						if JumpE = '1' then
++						if JumpE = '1' and Z180 = '0' then
+ 							PC <= unsigned(signed(PC) + signed(DI_Reg));
+ 							WZ <= std_logic_vector(signed(PC) + signed(DI_Reg));
+ 						elsif Inc_PC = '1' then
+ 							PC <= PC + 1;
+ 						end if;
+-						if BTR_r = '1' then
++						if BTR_r = '1' and Z180 = '0' then
+ 							PC <= PC - 2;
+ 						end if;
+ 						if RstP = '1' then
+@@ -712,11 +752,21 @@
+ 							WZ(5 downto 3) <= IR(5 downto 3);
+ 						end if;
+ 					end if;
++					-- HD64180: JR, DJNZ and block repeats end in 2 internal states, so PC moves in the first
++					if TState = 1 and Z180 = '1' then
++						if JumpE = '1' then
++							PC <= unsigned(signed(PC) + signed(DI_Reg));
++							WZ <= std_logic_vector(signed(PC) + signed(DI_Reg));
++						end if;
++						if BTR_r = '1' then
++							PC <= PC - 2;
++						end if;
++					end if;
+ 					if TState = 3 and MCycle = "110" then
+ 						WZ <= std_logic_vector(signed(RegBusC) + signed(DI_Reg));
+ 					end if;
+ 
+-					if MCycle = "011" and TState = 4 and No_BTR = '0' then
++					if MCycle = "011" and (TState = 4 or (Z180 = '1' and TState = 3)) and No_BTR = '0' then
+ 						if I_BT = '1' or I_BC = '1' then
+ 							WZ <= std_logic_vector(PC)-"1";
+ 						end if;
+@@ -945,27 +995,9 @@
+ 	begin
+ 		if rising_edge(CLK_n) then
+ 			if ClkEn = '1' then
+-				-- Bus A / Write
+-				RegAddrA_r <= Alternate & Set_BusA_To(2 downto 1);
+-				if XY_Ind = '0' and XY_State /= "00" and Set_BusA_To(2 downto 1) = "10" then
+-					RegAddrA_r <= XY_State(1) & "11";
+-				end if;
+-
+-				-- Bus B
+-				RegAddrB_r <= Alternate & Set_BusB_To(2 downto 1);
+-				if XY_Ind = '0' and XY_State /= "00" and Set_BusB_To(2 downto 1) = "10" then
+-					RegAddrB_r <= XY_State(1) & "11";
+-				end if;
+-
+-				-- Address from register
+-				RegAddrC <= Alternate & Set_Addr_To(1 downto 0);
+-				-- Jump (HL), LD SP,HL
+-				if (JumpXY = '1' or LDSPHL = '1') then
+-					RegAddrC <= Alternate & "10";
+-				end if;
+-				if ((JumpXY = '1' or LDSPHL = '1') and XY_State /= "00") or (MCycle = "110") then
+-					RegAddrC <= XY_State(1) & "11";
+-				end if;
++				RegAddrA_r <= RegAddrA_n;
++				RegAddrB_r <= RegAddrB_n;
++				RegAddrC <= RegAddrC_n;
+ 
+ 				if I_DJNZ = '1' and Save_ALU_r = '1' and Mode < 2 then
+ 					IncDecZ <= F_Out(Flag_Z);
+@@ -983,35 +1015,48 @@
+ 		end if;
+ 	end process;
+ 
++	-- next register addresses; an HD64180 3-state fetch uses them in its T3
++	RegAddrA_n <= XY_State(1) & "11" when XY_Ind = '0' and XY_State /= "00" and Set_BusA_To(2 downto 1) = "10" else
++			Alternate & Set_BusA_To(2 downto 1);
++	RegAddrB_n <= XY_State(1) & "11" when XY_Ind = '0' and XY_State /= "00" and Set_BusB_To(2 downto 1) = "10" else
++			Alternate & Set_BusB_To(2 downto 1);
++	-- Address from register; Jump (HL), LD SP,HL
++	RegAddrC_n <= XY_State(1) & "11" when ((JumpXY = '1' or LDSPHL = '1') and XY_State /= "00") or MCycle = "110" else
++			Alternate & "10" when JumpXY = '1' or LDSPHL = '1' else
++			Alternate & Set_Addr_To(1 downto 0);
++	RegAddrC_x <= RegAddrC_n when Z_M1T3 = '1' else RegAddrC;
++
+ 	RegAddrA <=
+-			-- 16 bit increment/decrement
+-			Alternate & IncDec_16(1 downto 0) when (TState = 2 or
++			-- 16 bit increment/decrement (HD64180 2-state cycles: only when one is done)
++			Alternate & IncDec_16(1 downto 0) when ((TState = 2 and (Z180 = '0' or IncDec_16(2) = '1')) or
+ 				(TState = 3 and MCycle = "001" and IncDec_16(2) = '1')) and XY_State = "00" else
+-			XY_State(1) & "11" when (TState = 2 or
++			XY_State(1) & "11" when ((TState = 2 and (Z180 = '0' or IncDec_16(2) = '1')) or
+ 				(TState = 3 and MCycle = "001" and IncDec_16(2) = '1')) and IncDec_16(1 downto 0) = "10" else
+ 			-- EX HL,DL
+ 			Alternate & "10" when ExchangeDH = '1' and TState = 3 else
+-			Alternate & "01" when (ExchangeDH = '1' or I_MULU = '1') and TState = 4 else
++			Alternate & "01" when ExDH_T2 = '1' or (I_MULU = '1' and TState = 4) else
+ 			-- EX (SP),HL (HL(IX,IY) <= WZ)
+-			Alternate & "10" when ExchangeWH = '1' and XY_State = "00" and TState = 4 else
+-			XY_State(1) & "11" when ExchangeWH = '1' and TState = 4 else
++			Alternate & "10" when ExWH_T = '1' and XY_State = "00" else
++			XY_State(1) & "11" when ExWH_T = '1' else
+ 			-- LDHLSP
+ 			"010" when LDHLSP = '1' and TState = 4 else
+ 
+ 			-- Bus A / Write
++			RegAddrA_n when Z_M1T3 = '1' else
+ 			RegAddrA_r;
+ 
+ 	RegAddrB <=
+ 			-- EX HL,DL
+ 			Alternate & "01" when ExchangeDH = '1' and TState = 3 else
+ 			-- Bus B
++			RegAddrB_n when Z_M1T3 = '1' else
+ 			RegAddrB_r;
+ 
+ 	ID16 <= signed(RegBusA) - 1 when IncDec_16(3) = '1' else
+ 			signed(RegBusA) + 1;
+ 
+ 	process (Save_ALU_r, Auto_Wait_t1, ALU_OP_r, Read_To_Reg_r, I_MULU, T_Res,
+-			ExchangeDH, ExchangeWH, IncDec_16, MCycle, TState, Really_Wait, LDHLSP)
++			ExchangeDH, ExchangeWH, IncDec_16, MCycle, TState, Really_Wait, LDHLSP, ExWH_T, ExDH_T2)
+ 	begin
+ 		RegWEH <= '0';
+ 		RegWEL <= '0';
+@@ -1030,12 +1075,12 @@
+ 			RegWEL <= '1';
+ 		end if;
+ 
+-		if ExchangeDH = '1' and (TState = 3 or TState = 4) then
++		if (ExchangeDH = '1' and TState = 3) or ExDH_T2 = '1' then
+ 			RegWEH <= '1';
+ 			RegWEL <= '1';
+ 		end if;
+ 
+-		if ((LDHLSP = '1' and MCycle = "010") or ExchangeWH = '1') and TState = 4 then
++		if (LDHLSP = '1' and MCycle = "010" and TState = 4) or ExWH_T = '1' then
+ 			RegWEH <= '1';
+ 			RegWEL <= '1';
+ 		end if;
+@@ -1053,7 +1098,7 @@
+ 	TmpAddr2 <= std_logic_vector(unsigned(signed(SP) + signed(Save_Mux)));
+ 
+ 	process (Save_Mux, RegBusB, RegBusA_r, ID16, I_MULU, MULU_Prod32, MULU_tmp, T_Res,
+-			ExchangeDH, ExchangeWH, IncDec_16, MCycle, TState, Really_Wait, LDHLSP, TmpAddr2, WZ)
++			ExchangeDH, ExchangeWH, IncDec_16, MCycle, TState, Really_Wait, LDHLSP, TmpAddr2, WZ, ExWH_T, ExDH_T2)
+ 	begin
+ 		RegDIH <= Save_Mux;
+ 		RegDIL <= Save_Mux;
+@@ -1077,11 +1122,11 @@
+ 			RegDIH <= RegBusB(15 downto 8);
+ 			RegDIL <= RegBusB(7 downto 0);
+ 		end if;
+-		if ExchangeDH = '1' and TState = 4 then
++		if ExDH_T2 = '1' then
+ 			RegDIH <= RegBusA_r(15 downto 8);
+ 			RegDIL <= RegBusA_r(7 downto 0);
+ 		end if;
+-		if ExchangeWH = '1' and TState = 4 then
++		if ExWH_T = '1' then
+ 			RegDIH <= WZ(15 downto 8);
+ 			RegDIL <= WZ(7 downto 0);
+ 		end if;
+@@ -1099,7 +1144,7 @@
+ 			WEL => RegWEL,
+ 			AddrA => RegAddrA,
+ 			AddrB => RegAddrB,
+-			AddrC => RegAddrC,
++			AddrC => RegAddrC_x,
+ 			DIH => RegDIH,
+ 			DIL => RegDIL,
+ 			DOAH => RegBusA(15 downto 8),
+@@ -1193,7 +1238,7 @@
+ 			RFSH_n <= '1';
+ 		elsif rising_edge(CLK_n) then
+ 			if DIRSet = '0' and CEN = '1' then
+-				if MCycle = "001" and ((TState = 2  and Wait_n = '1') or TState = 3) then
++				if MCycle = "001" and ((TState = 2  and Wait_n = '1') or TState = 3) and Z180 = '0' then
+ 					RFSH_n <= '0';
+ 				else
+ 					RFSH_n <= '1';
+@@ -1307,16 +1352,16 @@
+ 									end if;
+ 								elsif (MCycle = "111") or (MCycle = "110" and Mode = 1 and ISet /= "01") then
+ 									MCycle <= std_logic_vector(unsigned(Pre_XY_F_M) + 1);
+-								elsif (MCycle = MCycles) or No_BTR = '1' or (MCycle = "010" and I_DJNZ = '1' and IncDecZ = '1') then
++								elsif (MCycle = MCycles_x) or No_BTR = '1' or (MCycle = "010" and I_DJNZ = '1' and IncDecZ = '1') then
+ 									M1_n <= '0';
+ 									MCycle <= "001";
+ 									IntCycle <= '0';
+ 									NMICycle <= '0';
+-									if NMI_s = '1' and Prefix = "00" then
++									if NMI_s = '1' and Prefix = "00" and Z_IntBlk = '0' then
+ 										NMI_s    <= '0';
+ 										NMICycle <= '1';
+ 										IntE_FF1 <= '0';
+-									elsif IntE_FF1 = '1' and INT_n='0' and Prefix = "00" and SetEI = '0' then
++									elsif IntE_FF1 = '1' and INT_n='0' and Prefix = "00" and SetEI = '0' and Z_IntBlk = '0' then
+ 										IntCycle <= '1';
+ 										IntE_FF1 <= '0';
+ 										IntE_FF2 <= '0';
+@@ -1329,7 +1374,7 @@
+ 							end if;
+ 						else
+ 							if (Auto_Wait = '1' and Auto_Wait_t2 = '0') nor
+-								(IOWait = 1 and IORQ_i = '1' and Auto_Wait_t1 = '0') then
++								(IOWait = 1 and IORQ_i = '1' and Auto_Wait_t1 = '0' and (Z180 = '0' or Z_IOX = '1')) then
+ 								TState <= TState + 1;
+ 							end if;
+ 						end if;
+@@ -1342,5 +1387,6 @@
+ 		end if;
+ 	end process;
+ 
+-	Auto_Wait <= '1' when IntCycle = '1' and MCycle = "001" else '0';
++	-- HD64180: INT0 modes 1 and 2 have their 2 acknowledge waits in the fetch's states (U94 appendix D)
++	Auto_Wait <= '1' when IntCycle = '1' and MCycle = "001" and (Z180 = '0' or IStatus = "00") else '0';
+ end;
+diff -u a/T80_MCode.vhd b/T80_MCode.vhd
+--- a/T80_MCode.vhd	2026-11-26 20:50:46.645592500 -0600
++++ b/T80_MCode.vhd	2026-11-26 22:58:43.638573200 -0600
+@@ -153,7 +153,9 @@
+       Write       : out std_logic;
+       R800_mode   : in  std_logic;
+       No_PC       : out std_logic;
+-      XYbit_undoc : out std_logic
++      XYbit_undoc : out std_logic;
++      Z180        : in  std_logic := '0'; -- 1 => HD64180 states (Hitachi U94 appendix B/D)
++      Z_Skip      : out std_logic         -- HD64180 JP/CALL cc not taken: high operand byte skipped
+    );
+ end T80_MCode;
+ 
+@@ -191,7 +193,7 @@
+ 
+ begin
+ 
+-	process (IR, ISet, MCycle, F, NMICycle, IntCycle, XY_State, R800_mode)
++	process (IR, ISet, MCycle, F, NMICycle, IntCycle, XY_State, R800_mode, Z180)
+ 		variable DDD   : std_logic_vector(2 downto 0);
+ 		variable SSS   : std_logic_vector(2 downto 0);
+ 		variable DPair : std_logic_vector(1 downto 0);
+@@ -261,6 +263,7 @@
+ 		No_PC <= '0';
+ 		XYbit_undoc <= '0';
+ 		SetWZ <= "00";
++		Z_Skip <= '0';
+ 
+ 		case ISet is
+ 		when "00" =>
+@@ -2080,6 +2083,24 @@
+ 				end case;
+ 			when "01000101"|"01001101"|"01010101"|"01011101"|"01100101"|"01101101"|"01110101"|"01111101" =>
+ 				-- RETI/RETN
++				if Z180 = '1' and IRB = "01001101" then
++				-- RETI, HD64180: ED 4D fetched twice as internal states (U94 3.7.2), IEF1 kept (table 8-2)
++				MCycles <= "100";
++				case to_integer(unsigned(MCycle)) is
++				when 2 =>
++					NoRead <= '1';
++					Set_Addr_TO <= aSP;
++				when 3 =>
++					IncDec_16 <= "0111";
++					Set_Addr_To <= aSP;
++					LDZ <= '1';
++				when 4 =>
++					Jump <= '1';
++					IncDec_16 <= "0111";
++					LDW <= '1';
++				when others => null;
++				end case;
++				else
+ 				MCycles <= "011";
+ 				case to_integer(unsigned(MCycle)) is
+ 				when 1 =>
+@@ -2095,6 +2116,7 @@
+ 					I_RETN <= '1';
+ 				when others => null;
+ 				end case;
++				end if;
+ 			when "01000000"|"01001000"|"01010000"|"01011000"|"01100000"|"01101000"|"01110000"|"01111000" =>
+ 				-- IN r,(C)
+ 				MCycles <= "010";
+@@ -2284,6 +2306,118 @@
+ 			end if;
+ 		end if;
+ 
++		-- HD64180 states per machine cycle (Hitachi U94 appendix B and D, Zilog Z80180 the same):
++		-- fetch, memory and I/O cycles T1-T3, internal states (Ti) added to the cycle before them
++		if Z180 = '1' then
++			TStates <= "011";
++			case ISet is
++			when "00" =>
++				case to_integer(unsigned(MCycle)) is
++				when 1 =>
++					if IR(7 downto 6) = "01" then
++						-- LD g,g' 4, LD (HL),g 4 (3 before d), LD g,(HL) and HALT 3
++						if IR(2 downto 0) /= "110" and (IR(5 downto 3) /= "110" or XY_State = "00") then
++							TStates <= "100";
++						end if;
++					elsif IR(7 downto 6) = "10" then
++						-- ALU g 4, ALU (HL) 3
++						if IR(2 downto 0) /= "110" then
++							TStates <= "100";
++						end if;
++					else
++						case IRB is
++						when "00000100"|"00001100"|"00010100"|"00011100"|"00100100"|"00101100"|"00111100"
++							|"00000101"|"00001101"|"00010101"|"00011101"|"00100101"|"00101101"|"00111101"
++							|"00000011"|"00010011"|"00100011"|"00110011"|"00001011"|"00011011"|"00101011"|"00111011"
++							|"00000010"|"00010010"|"00001000"|"00100111"|"00010000"|"11111001" =>
++							-- INC/DEC g, INC/DEC ww, LD (BC)/(DE),A, EX AF,AF', DAA, DJNZ, LD SP,HL
++							TStates <= "100";
++						when "11000101"|"11010101"|"11100101"|"11110101"
++							|"11000111"|"11001111"|"11010111"|"11011111"|"11100111"|"11101111"|"11110111"|"11111111" =>
++							-- PUSH, RST; INT0 mode 1 T1 T2 Tw Tw T3; mode 0 RST (+2 ack waits)
++							TStates <= "101";
++						when "11000000"|"11001000"|"11010000"|"11011000"|"11100000"|"11101000"|"11110000"|"11111000" =>
++							-- RET f: 10 taken, 5 not
++							if is_cc_true(F, to_bitvector(IR(5 downto 3))) then
++								TStates <= "100";
++							else
++								TStates <= "101";
++							end if;
++						when "00000000" =>
++							if NMICycle = '1' then
++								TStates <= "101";
++							elsif IntCycle = '1' then
++								TStates <= "110";  -- INT0 mode 2: T1 T2 Tw Tw T3, Ti
++							end if;
++						when others => null;
++						end case;
++					end if;
++				when 2 =>
++					case IRB is
++					when "00110100"|"00110101"|"11010011" =>
++						-- INC/DEC (HL), OUT (m),A
++						TStates <= "100";
++					when "00001001"|"00011001"|"00101001"|"00111001" =>
++						-- ADD HL,ww
++						TStates <= "010";
++					when "11000010"|"11001010"|"11010010"|"11011010"|"11100010"|"11101010"|"11110010"|"11111010"
++						|"11000100"|"11001100"|"11010100"|"11011100"|"11100100"|"11101100"|"11110100"|"11111100" =>
++						-- JP f,mn and CALL f,mn not taken: 6 states, m not read
++						if not is_cc_true(F, to_bitvector(IR(5 downto 3))) then
++							MCycles <= "010";
++							Z_Skip <= '1';
++						end if;
++					when others => null;
++					end case;
++				when 3 =>
++					case IRB is
++					when "00110010"|"00100010"|"11100011"|"11001101"
++						|"11000100"|"11001100"|"11010100"|"11011100"|"11100100"|"11101100"|"11110100"|"11111100" =>
++						-- LD (mn),A, LD (mn),HL, EX (SP),HL, CALL
++						TStates <= "100";
++					when "00001001"|"00011001"|"00101001"|"00111001"
++						|"00011000"|"00111000"|"00110000"|"00101000"|"00100000"|"00010000" =>
++						-- ADD HL,ww, JR, DJNZ
++						TStates <= "010";
++					when others => null;
++					end case;
++				when 7 =>
++					-- after d: TiTi, TiTiTi before a write, or the read of m
++					if IRB /= "00110110" and IR(7 downto 3) /= "01110" then
++						TStates <= "010";
++					end if;
++				when others => null;
++				end case;
++			when "01" =>
++				-- CB: shift and SET/RES 7 on a register, 13 on (HL); BIT 6, 9
++				if IR(7 downto 6) /= "01" and (MCycle = "010" or (MCycle = "001" and IR(2 downto 0) /= "110")) then
++					TStates <= "100";
++				end if;
++			when others =>
++				-- ED
++				if IRB = "01001101" then
++					-- RETI 22
++					if MCycle = "001" then
++						TStates <= "110";
++					elsif MCycle = "010" then
++						TStates <= "111";
++					end if;
++				elsif IR(7 downto 6) = "01" and IR(2 downto 0) = "001" and MCycle = "001" then
++					-- OUT (C),g
++					TStates <= "100";
++				elsif IR(7 downto 6) = "01" and IR(2 downto 0) = "010" and (MCycle = "010" or MCycle = "011") then
++					-- ADC/SBC HL,ww
++					TStates <= "010";
++				elsif ((IR(7 downto 6) = "01" and IR(3 downto 0) = "0011") or IRB = "01100111" or IRB = "01101111") and MCycle = "011" then
++					-- LD (mn),ww, RRD, RLD
++					TStates <= "100";
++				elsif IR(7 downto 5) = "101" and IR(2) = '0' and MCycle = "100" then
++					-- block instruction repeat
++					TStates <= "010";
++				end if;
++			end case;
++		end if;
++
+ 	end process;
+ 
+ end;
+diff -u a/T80_Pack.vhd b/T80_Pack.vhd
+--- a/T80_Pack.vhd	2026-11-26 20:50:46.653633200 -0600
++++ b/T80_Pack.vhd	2026-11-26 22:58:43.654571900 -0600
+@@ -109,7 +109,9 @@
+ 		out0            : in  std_logic := '0';  -- 0 => OUT(C),0, 1 => OUT(C),255
+ 		REG             : out std_logic_vector(211 downto 0); -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
+ 		DIRSet          : in  std_logic := '0';
+-		DIR             : in  std_logic_vector(211 downto 0) := (others => '0') -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
++		DIR             : in  std_logic_vector(211 downto 0) := (others => '0'); -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
++		Z180            : in  std_logic := '0'; -- 1 => HD64180 states (Hitachi U94)
++		Z_MCE           : out std_logic         -- HD64180: this state ends a machine cycle
+ 	);
+ 	end component;
+ 
+@@ -212,7 +214,9 @@
+ 		Write                   : out std_logic;
+ 		R800_mode               : in  std_logic;
+ 		No_PC                   : out std_logic;
+-		XYbit_undoc             : out std_logic
++		XYbit_undoc             : out std_logic;
++		Z180                    : in  std_logic := '0'; -- 1 => HD64180 states
++		Z_Skip                  : out std_logic         -- HD64180 JP/CALL cc not taken: high operand byte skipped
+ 	);
+ 	end component;
+ 
+diff -u a/T80pa.vhd b/T80pa.vhd
+--- a/T80pa.vhd	2026-11-26 20:50:46.669735300 -0600
++++ b/T80pa.vhd	2026-11-26 22:58:43.674550900 -0600
+@@ -88,7 +88,9 @@
+         R800_mode   : in  std_logic := '0';
+         REG         : out std_logic_vector(211 downto 0); -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
+         DIRSet      : in  std_logic := '0';
+-        DIR         : in  std_logic_vector(211 downto 0) := (others => '0') -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
++        DIR         : in  std_logic_vector(211 downto 0) := (others => '0'); -- IFF2, IFF1, IM, IY, HL', DE', BC', IX, HL, DE, BC, PC, SP, R, I, F', A', F, A
++        Z180        : in  std_logic := '0'; -- 1 => HD64180 states (Hitachi U94), no refresh in the fetch
++        Z_MCE       : out std_logic         -- HD64180: this state ends a machine cycle (refresh point)
+     );
+ end T80pa;
+ 
+@@ -142,7 +144,9 @@
+             R800_mode => R800_mode,
+             IntCycle_n => IntCycle_n,
+             DIRSet  => DIRSet,
+-            DIR     => DIR
++            DIR     => DIR,
++            Z180    => Z180,
++            Z_MCE   => Z_MCE
+         );
+ 
+     process(CLK)
+@@ -155,6 +159,7 @@
+                 MREQ_n  <= '1';
+                 DI_Reg  <= "00000000";
+                 CEN_pol <= '0';
++                IntCycleD_n <= "11";
+             elsif CEN_p = '1' and CEN_pol = '0' then
+                 CEN_pol <= '1';
+                 if WAIT_s = '1' or TState /= "010" then
+@@ -188,7 +193,7 @@
+                     if TState = "011" then
+                         IntCycleD_n <= "11";
+                         RD_n   <= '1';
+-                        MREQ_n <= '0';
++                        MREQ_n <= Z180;  -- refresh strobe, Z80 only
+                     end if;
+                     if TState = "100" then
+                         MREQ_n <= '1';

@@ -1,0 +1,27 @@
+--- a/rtl/gp9001/tv/toaplan_gp_frontend.sv
++++ b/rtl/gp9001/tv/toaplan_gp_frontend.sv
+@@ -1,5 +1,6 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_gp_frontend.sv lines 1-135, TheJesusFish, GPL-3.0-or-later.
+-// Modified: one GP9001 and this core's board decode (P1); see patches/toaplan_gp_frontend_p1.patch.
++// Modified: one GP9001 and this core's board decode (P1), sprite-write strobe out (P2); see
++// patches/toaplan_gp_frontend_p1.patch and _p2.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // A load-time board ID stays stable from reset release until the next reset.
+ // This owns GP address routing, not CPU bus timing or video interrupt timing.
+@@ -32,6 +33,7 @@
+     input  logic [1:0][7:0]     object_index,
+     output logic [1:0]          object_valid,
+     output logic [1:0][63:0]    object_entry,
++    output logic                gp_sprite_write,   // P2: a VRAM write to the sprite region this clock (rzgp_epoch)
+ 
+     input  logic                state_owns, capture_request, restore_valid,
+     input  logic [11:0]         state_index,
+@@ -131,7 +133,7 @@
+             .clk(clk), .rst(rst), .a_en(ram_read || (chip_state && state_vram_read)),
+             .a_we(ram_write || (chip_state && state_vram_write)),
+             .a_addr(state_vram ? state_addr : ram_addr), .a_wdata(state_vram ? state_data : ram_wdata),
+-            .a_rdata(gp_vram_q[g]), .a_sprite_write(),
++            .a_rdata(gp_vram_q[g]), .a_sprite_write(gp_sprite_write),
+             .t0_en(gp_present[g] && tile_read[g][0]), .t0_idx(tile_index[g][0]),
+             .t0_pair(tile_pair[g][0]), .t0_valid(tile_valid[g][0]),
+             .t1_en(gp_present[g] && tile_read[g][1]), .t1_idx(tile_index[g][1]),

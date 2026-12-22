@@ -1,0 +1,674 @@
+diff --git a/rtl/modules/ikaopm/src/IKAOPM.v b/rtl/modules/ikaopm/src/IKAOPM.v
+index 321a47c..e9f35cb 100644
+--- a/rtl/modules/ikaopm/src/IKAOPM.v
++++ b/rtl/modules/ikaopm/src/IKAOPM.v
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ // From ika-musume/IKAOPM 08a5b40 src/IKAOPM.v lines 1-493, Raki (ika-musume), BSD-2-Clause.
+-// Modified: our patch IK1 (PHASE7_GHOX_PLAN 12, PLAN D63); see patches/.
++// Modified: our patches IK1 (PHASE7_GHOX_PLAN 12, PLAN D63) and IK2 (state access); see patches/.
++// Arcade-Toaplan2MD patch IK2: the control state read on o_SS_Q and written while i_SS_WE; front end held by i_SS_HOLD
+ module IKAOPM #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET = 0,
+                 parameter USE_BRAM = 0, parameter IK1 = 1) ( //IK1 = 0: upstream's timer A start rule
+     //chip clock
+@@ -48,7 +49,14 @@ module IKAOPM #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET = 0,
+ 
+     output  wire            o_EMU_R_SAMPLE, o_EMU_L_SAMPLE,
+     output  wire signed     [15:0]  o_EMU_R_EX, o_EMU_L_EX,
+-    output  wire signed     [15:0]  o_EMU_R, o_EMU_L
++    output  wire signed     [15:0]  o_EMU_R, o_EMU_L,
++
++    //IK2: state access and taps (idle: i_SS_HOLD 0, i_SS_WE 0)
++    input   wire            i_SS_HOLD,
++    input   wire            i_SS_WE,
++    input   wire    [221:0] i_SS_D,
++    output  wire    [221:0] o_SS_Q,
++    output  wire    [19:0]  o_SS_TAP
+ 
+     `ifdef IKAOPM_BUSY_FLAG_ENABLE
+     , output  wire            o_EMU_BUSY_FLAG
+@@ -150,6 +158,12 @@ wire            timera_flag, timerb_flag, timera_ovfl;
+ wire    [7:0]   test;
+ wire            reg_phase_ch6_c2, reg_attenlevel_ch8_c2, reg_lfo_clk;
+ 
++//IK2: the three modules' state vectors
++wire    [12:0]  ss_tg_q;
++wire    [169:0] ss_reg_q;
++wire    [38:0]  ss_tm_q;
++assign  o_SS_Q = {ss_tm_q, ss_reg_q, ss_tg_q};
++
+ //write busy flag(especially for an external asynchronous fifo)
+ `ifdef IKAOPM_BUSY_FLAG_ENABLE
+ assign  o_EMU_BUSY_FLAG = o_D[7];
+@@ -203,7 +217,11 @@ IKAOPM_timinggen #(
+     .o_CYCLE_15_31              (cycle_15_31                ),
+ 
+     .o_CYCLE_29                 (cycle_29                   ),
+-    .o_CYCLE_06_22              (cycle_06_22                )
++    .o_CYCLE_06_22              (cycle_06_22                ),
++
++    .i_SS_WE                    (i_SS_WE                    ),
++    .i_SS_D                     (i_SS_D[12:0]               ),
++    .o_SS_Q                     (ss_tg_q                    )
+ );
+ 
+ 
+@@ -284,7 +302,13 @@ IKAOPM_reg #(
+ 
+     .i_REG_PHASE_CH6_C2         (reg_phase_ch6_c2           ),
+     .i_REG_ATTENLEVEL_CH8_C2    (reg_attenlevel_ch8_c2      ),
+-    .i_REG_OPDATA               (acc_opdata                 )
++    .i_REG_OPDATA               (acc_opdata                 ),
++
++    .i_SS_HOLD                  (i_SS_HOLD                  ),
++    .i_SS_WE                    (i_SS_WE                    ),
++    .i_SS_D                     (i_SS_D[182:13]             ),
++    .o_SS_Q                     (ss_reg_q                   ),
++    .o_SS_TAP                   (o_SS_TAP                   )
+ );
+ 
+ 
+@@ -493,7 +517,11 @@ IKAOPM_timer #(
+     .o_TIMERA_OVFL              (timera_ovfl                ),
+     .o_TIMERA_FLAG              (timera_flag                ),
+     .o_TIMERB_FLAG              (timerb_flag                ),
+-    .o_IRQ_n                    (o_IRQ_n                    )
++    .o_IRQ_n                    (o_IRQ_n                    ),
++
++    .i_SS_WE                    (i_SS_WE                    ),
++    .i_SS_D                     (i_SS_D[221:183]            ),
++    .o_SS_Q                     (ss_tm_q                    )
+ );
+ 
+ endmodule 
+diff --git a/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_reg.v b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_reg.v
+index 2969863..506c2cf 100644
+--- a/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_reg.v
++++ b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_reg.v
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ // From ika-musume/IKAOPM 08a5b40 src/IKAOPM_modules/IKAOPM_reg.v lines 1-809, Raki (ika-musume), BSD-2-Clause.
+-// Unmodified.
++// Modified: our patch IK2 (state access); see patches/.
++// Arcade-Toaplan2MD patch IK2: front end, decoders, low registers, key temps, CT and busy read on o_SS_Q, written while i_SS_WE
+ module IKAOPM_reg #(parameter USE_BRAM_FOR_D32REG = 0, parameter FULLY_SYNCHRONOUS = 1) (
+     //master clock
+     input   wire            i_EMUCLK, //emulator master clock
+@@ -89,7 +90,14 @@ module IKAOPM_reg #(parameter USE_BRAM_FOR_D32REG = 0, parameter FULLY_SYNCHRONO
+     //input data for LSI test via bus registers
+     input   wire            i_REG_PHASE_CH6_C2,
+     input   wire            i_REG_ATTENLEVEL_CH8_C2,
+-    input   wire    [13:0]  i_REG_OPDATA
++    input   wire    [13:0]  i_REG_OPDATA,
++
++    //IK2: state access and taps
++    input   wire            i_SS_HOLD,
++    input   wire            i_SS_WE,
++    input   wire    [169:0] i_SS_D,
++    output  wire    [169:0] o_SS_Q,
++    output  wire    [19:0]  o_SS_TAP
+ );
+ 
+ 
+@@ -167,6 +175,8 @@ always @(posedge i_EMUCLK) begin
+             areg_rq_synced1 <= areg_rq_synced0;
+         end
+     end
++
++    if(i_SS_WE) {dreg_rq_synced0, dreg_rq_synced1, dreg_rq_synced2, areg_rq_synced0, areg_rq_synced1, areg_rq_synced2} <= i_SS_D[37:32]; //IK2
+ end
+ 
+ //Stable data bus value; without this, a data value will overwrite a address value on a fast write cycle(6502@8MHz).
+@@ -182,8 +192,12 @@ always @(posedge i_EMUCLK) begin
+             if(areg_rq_synced1 | dreg_rq_synced1) dbus_inlatch <= dbus_inlatch_temp;
+         end
+     end
++
++    if(i_SS_WE) dbus_inlatch <= i_SS_D[45:38]; //IK2
+ end
+ 
++wire    [21:0]  ss_fe; //IK2: the synchronisers, from the generate branch
++
+ 
+ 
+ generate
+@@ -206,11 +220,15 @@ if(FULLY_SYNCHRONOUS == 0) begin : FULLY_SYNCHRONOUS_0_busctrl
+     primitive_srlatch u_areg_req_inlatch (
+         .i_S(areg_req_inlatch_set), .i_R(areg_req_inlatch_rst), .o_Q(areg_rq_inlatch)
+     );
++
++    assign  ss_fe = 22'd0; //IK2: not held or written in this form
+ end
+ else begin : FULLY_SYNCHRONOUS_1_busctrl
+     reg     [7:0]   din_syncchain[0:1];
+     reg     [1:0]   cs_n_syncchain, rd_n_syncchain, wr_n_syncchain, a0_syncchain;
+-    always @(posedge i_EMUCLK) begin
++    always @(posedge i_EMUCLK) if(i_SS_WE) begin
++        {din_syncchain[0], din_syncchain[1], cs_n_syncchain, wr_n_syncchain, a0_syncchain} <= i_SS_D[21:0]; //IK2
++    end else if(!i_SS_HOLD) begin //IK2: held with phiM
+         din_syncchain[0] <= i_D;
+         din_syncchain[1] <= din_syncchain[0];
+ 
+@@ -239,18 +257,22 @@ else begin : FULLY_SYNCHRONOUS_1_busctrl
+     //D latch
+     primitive_syncdlatch #(.WIDTH(8)) u_dbus_inlatch_temp (
+         .i_EMUCLK(i_EMUCLK), .i_RST_n(i_MRST_n),
+-        .i_EN(dbus_inlatch_temp_en), .i_D(din), .o_Q(dbus_inlatch_temp)
++        .i_EN(i_SS_WE | (dbus_inlatch_temp_en & ~i_SS_HOLD)), .i_D(i_SS_WE ? i_SS_D[29:22] : din), .o_Q(dbus_inlatch_temp) //IK2
+     );
+ 
+     //SR latch
+     primitive_syncsrlatch u_dreg_req_inlatch (
+         .i_EMUCLK(i_EMUCLK), .i_RST_n(i_MRST_n),
+-        .i_S(dreg_req_inlatch_set), .i_R(dreg_req_inlatch_rst), .o_Q(dreg_rq_inlatch)
++        .i_S(i_SS_WE ? i_SS_D[31] : (dreg_req_inlatch_set & ~i_SS_HOLD)), //IK2
++        .i_R(i_SS_WE ? ~i_SS_D[31] : (dreg_req_inlatch_rst & ~i_SS_HOLD)), .o_Q(dreg_rq_inlatch) //IK2
+     );
+     primitive_syncsrlatch u_areg_req_inlatch (
+         .i_EMUCLK(i_EMUCLK), .i_RST_n(i_MRST_n),
+-        .i_S(areg_req_inlatch_set), .i_R(areg_req_inlatch_rst), .o_Q(areg_rq_inlatch)
++        .i_S(i_SS_WE ? i_SS_D[30] : (areg_req_inlatch_set & ~i_SS_HOLD)), //IK2
++        .i_R(i_SS_WE ? ~i_SS_D[30] : (areg_req_inlatch_rst & ~i_SS_HOLD)), .o_Q(areg_rq_inlatch) //IK2
+     );
++
++    assign  ss_fe = {din_syncchain[0], din_syncchain[1], cs_n_syncchain, wr_n_syncchain, a0_syncchain}; //IK2
+ end
+ endgenerate
+ 
+@@ -268,55 +290,66 @@ wire            reg1b_en; //GPO
+ wire            reg08_en; //KON register
+ 
+ assign  o_LFRQ_UPDATE = reg18_en; //LFO frequency update flag;
++wire    [9:0]   ss_lo; //IK2: the decoders' address valid flags
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h10)) u_reg10 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg10_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg10_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[46]), .o_SS_Q(ss_lo[0]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h11)) u_reg11 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg11_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg11_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[47]), .o_SS_Q(ss_lo[1]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h12)) u_reg12 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg12_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg12_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[48]), .o_SS_Q(ss_lo[2]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h14)) u_reg14 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg14_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg14_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[49]), .o_SS_Q(ss_lo[3]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h01)) u_reg01 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg01_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg01_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[50]), .o_SS_Q(ss_lo[4]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h0f)) u_reg0f (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg0f_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg0f_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[51]), .o_SS_Q(ss_lo[5]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h19)) u_reg19 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg19_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg19_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[52]), .o_SS_Q(ss_lo[6]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h18)) u_reg18 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg18_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg18_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[53]), .o_SS_Q(ss_lo[7]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h1B)) u_reg1b (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg1b_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg1b_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[54]), .o_SS_Q(ss_lo[8]) //IK2
+ );
+ 
+ reg_submdl_loreg_decoder #(.TARGET_ADDR(8'h08)) u_reg08 (
+     .i_EMUCLK(i_EMUCLK), .i_phi1_NCEN_n(phi1ncen_n),
+-    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg08_en)
++    .i_ADDR(dbus_inlatch), .i_ADDR_LD(addr_ld), .i_DATA_LD(data_ld), .o_REG_LD(reg08_en),
++    .i_SS_WE(i_SS_WE), .i_SS_D(i_SS_D[55]), .o_SS_Q(ss_lo[9]) //IK2
+ );
+ 
+ 
+@@ -342,6 +375,7 @@ always @(posedge i_EMUCLK or negedge mrst_n) begin
+         if(!phi1pcen_n) begin
+             if(hireg_addrreg_en) hireg_addr <= dbus_inlatch;
+         end
++        if(i_SS_WE) hireg_addr <= i_SS_D[63:56]; //IK2
+     end
+ end
+ 
+@@ -351,6 +385,7 @@ always @(posedge i_EMUCLK) begin
+     if(!phi1ncen_n) begin
+         hireg_addr_valid <= hireg_addrreg_en | (hireg_addr_valid & ~addr_ld);
+     end
++    if(i_SS_WE) hireg_addr_valid <= i_SS_D[64]; //IK2
+ end
+ 
+ 
+@@ -371,6 +406,7 @@ always @(posedge i_EMUCLK or negedge mrst_n) begin
+         if(!phi1ncen_n) begin
+             if(hireg_datareg_en) hireg_data <= dbus_inlatch;
+         end
++        if(i_SS_WE) hireg_data <= i_SS_D[72:65]; //IK2
+     end
+ end
+ 
+@@ -380,6 +416,7 @@ always @(posedge i_EMUCLK) begin
+     if(!phi1pcen_n) begin
+         hireg_data_valid <= hireg_datareg_en | (hireg_data_valid & ~addr_ld);
+     end
++    if(i_SS_WE) hireg_data_valid <= i_SS_D[73]; //IK2
+ end
+ 
+ 
+@@ -426,6 +463,7 @@ always @(posedge i_EMUCLK) begin
+         reg60_7f_en <= (hireg_addr[7:5] == 3'b011)   & (hireg_addr[4:0] == hireg_addrcntr)      & hireg_data_valid;
+         reg40_5f_en <= (hireg_addr[7:5] == 3'b010)   & (hireg_addr[4:0] == hireg_addrcntr)      & hireg_data_valid;
+     end
++    if(i_SS_WE) {reg38_3f_en, reg30_37_en, reg28_2f_en, reg20_27_en, rege0_ff_en, regc0_df_en, rega0_bf_en, reg80_9f_en, reg60_7f_en, reg40_5f_en} <= i_SS_D[83:74]; //IK2
+ end
+ 
+ 
+@@ -444,7 +482,7 @@ reg     [1:0]   ct_reg; //define CT reg
+ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     o_CT1 <= o_TEST[3] ? i_REG_LFO_CLK : ct_reg[0];  //LSI test purpose
+     o_CT2 <= ct_reg[1];
+-end
++end else if(i_SS_WE) {o_CT1, o_CT2} <= i_SS_D[155:154]; //IK2
+ 
+ //reg for KON
+ reg             csm_reg;
+@@ -507,6 +545,8 @@ always @(posedge i_EMUCLK) begin
+             kon_temp_reg    <= reg08_en ? dbus_inlatch[6:0] : kon_temp_reg;
+         end
+     end
++    if(i_SS_WE) {o_TEST, ct_reg, o_NE, o_NFRQ, o_CLKA1, o_CLKA2, o_CLKB, o_TIMERA_RUN, o_TIMERB_RUN, o_TIMERA_IRQ_EN, o_TIMERB_IRQ_EN,
++                 o_LFRQ, o_PMD, o_AMD, o_W, csm_reg, kon_temp_reg} <= i_SS_D[153:84]; //IK2
+ end
+ 
+ 
+@@ -522,6 +562,7 @@ always @(posedge i_EMUCLK) begin
+         if(!mrst_n) force_kon <= 1'b0;
+         else begin if(cycle_02) force_kon <= i_TIMERA_OVFL & csm_reg; end
+     end
++    if(i_SS_WE) {ch_equal, force_kon} <= i_SS_D[157:156]; //IK2
+ end
+ 
+ /*
+@@ -554,6 +595,7 @@ always @(posedge i_EMUCLK) begin
+         kon_sr_24_31[0] <= ch_equal ? kon_m2 : kon_sr_16_23[7];
+         kon_sr_24_31[7:1] <= kon_sr_24_31[6:0];
+     end
++    if(i_SS_WE) {kon_m1, kon_m2, kon_c1, kon_c2} <= i_SS_D[161:158]; //IK2
+ end
+ 
+ assign  o_KON = kon_sr_24_31[5] | force_kon;
+@@ -756,10 +798,13 @@ endgenerate
+ //write busy timer
+ reg             busycntr_cnt;
+ wire            busycntr_ovfl;
+-primitive_counter #(.WIDTH(5)) u_busycntr (
++wire    [4:0]   busycntr_q; //IK2
++wire            busycntr_cf; //IK2
++primitive_counter_ik2 #(.WIDTH(5)) u_busycntr (
+     .i_EMUCLK(i_EMUCLK), .i_PCEN_n(phi1pcen_n), .i_NCEN_n(phi1ncen_n),
+     .i_CNT(busycntr_cnt), .i_LD(1'b0), .i_RST(~mrst_n),
+-    .i_D(5'd0), .o_Q(), .o_CO(busycntr_ovfl)
++    .i_D(5'd0), .o_Q(busycntr_q), .o_CO(busycntr_ovfl),
++    .i_SS_WE(i_SS_WE), .i_SS_Q(i_SS_D[167:163]), .i_SS_CF(i_SS_D[162]), .o_SS_CF(busycntr_cf) //IK2
+ );
+ 
+ //write busy flag
+@@ -767,6 +812,7 @@ reg             write_busy;
+ always @(posedge i_EMUCLK) begin
+     if(!phi1pcen_n) write_busy <= (write_busy & ~(~mrst_n | busycntr_ovfl)) | data_ld;
+     if(!phi1ncen_n) busycntr_cnt <= write_busy;
++    if(i_SS_WE) {busycntr_cnt, write_busy} <= i_SS_D[169:168]; //IK2
+ end
+ 
+ 
+@@ -782,6 +828,17 @@ assign  o_D = o_TEST[6] ? internal_data : {write_busy, 5'b00000, i_TIMERB_FLAG,
+ 
+ assign  o_D_OE = ~|{~mrst_n, ~i_A0, i_RD_n, i_CS_n};
+ 
++//IK2: the state vector and the taps the register shadow and replay use
++assign  o_SS_Q = {busycntr_cnt, write_busy, busycntr_q, busycntr_cf, kon_m1, kon_m2, kon_c1, kon_c2, ch_equal, force_kon,
++                  o_CT1, o_CT2,
++                  o_TEST, ct_reg, o_NE, o_NFRQ, o_CLKA1, o_CLKA2, o_CLKB, o_TIMERA_RUN, o_TIMERB_RUN, o_TIMERA_IRQ_EN, o_TIMERB_IRQ_EN,
++                  o_LFRQ, o_PMD, o_AMD, o_W, csm_reg, kon_temp_reg,
++                  reg38_3f_en, reg30_37_en, reg28_2f_en, reg20_27_en, rege0_ff_en, regc0_df_en, rega0_bf_en, reg80_9f_en, reg60_7f_en, reg40_5f_en,
++                  hireg_data_valid, hireg_data, hireg_addr_valid, hireg_addr, ss_lo, dbus_inlatch,
++                  dreg_rq_synced0, dreg_rq_synced1, dreg_rq_synced2, areg_rq_synced0, areg_rq_synced1, areg_rq_synced2,
++                  dreg_rq_inlatch, areg_rq_inlatch, dbus_inlatch_temp, ss_fe};
++assign  o_SS_TAP = {hireg_addrcntr, dbus_inlatch, dreg_rq_synced1, areg_rq_synced1, dreg_rq_inlatch, areg_rq_inlatch, mrst_n, phi1ncen_n, phi1pcen_n};
++
+ endmodule
+ 
+ module reg_submdl_loreg_decoder #(parameter TARGET_ADDR = 8'h00 ) (
+@@ -797,7 +854,12 @@ module reg_submdl_loreg_decoder #(parameter TARGET_ADDR = 8'h00 ) (
+     input   wire            i_ADDR_LD,
+     input   wire            i_DATA_LD,
+ 
+-    output  wire            o_REG_LD
++    output  wire            o_REG_LD,
++
++    //IK2: state access
++    input   wire            i_SS_WE,
++    input   wire            i_SS_D,
++    output  wire            o_SS_Q
+ );
+ 
+ reg             loreg_addr_valid;
+@@ -805,8 +867,10 @@ always @(posedge i_EMUCLK) begin
+     if(!i_phi1_NCEN_n) begin
+         loreg_addr_valid <= ((TARGET_ADDR == i_ADDR) & i_ADDR_LD) | (loreg_addr_valid & ~i_ADDR_LD);
+     end
++    if(i_SS_WE) loreg_addr_valid <= i_SS_D; //IK2
+ end
+ 
+ assign  o_REG_LD = loreg_addr_valid & i_DATA_LD;
++assign  o_SS_Q = loreg_addr_valid; //IK2
+ 
+ endmodule
+diff --git a/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timer.v b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timer.v
+index 6ef8a57..a10ecb8 100644
+--- a/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timer.v
++++ b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timer.v
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ // From ika-musume/IKAOPM 08a5b40 src/IKAOPM_modules/IKAOPM_timer.v lines 1-132, Raki (ika-musume), BSD-2-Clause.
+-// Modified: our patch IK1 (PHASE7_GHOX_PLAN 12, PLAN D63); see patches/.
++// Modified: our patches IK1 (PHASE7_GHOX_PLAN 12, PLAN D63) and IK2 (state access); see patches/.
+ // Arcade-Toaplan2MD patch IK1: timer A takes LOAD A only as registered at count 2, Nuked-OPM's cycle 1 (PLAN D63)
++// Arcade-Toaplan2MD patch IK2: every timer flop read on o_SS_Q and written from i_SS_D while i_SS_WE
+ module IKAOPM_timer #(parameter IK1 = 1) (
+     //master clock
+     input   wire            i_EMUCLK, //emulator master clock
+@@ -33,7 +34,12 @@ module IKAOPM_timer #(parameter IK1 = 1) (
+     output  wire            o_TIMERA_OVFL,
+     output  reg             o_TIMERA_FLAG,
+     output  reg             o_TIMERB_FLAG,
+-    output  reg             o_IRQ_n
++    output  reg             o_IRQ_n,
++
++    //IK2: state access
++    input   wire            i_SS_WE,
++    input   wire    [38:0]  i_SS_D,
++    output  wire    [38:0]  o_SS_Q
+ );
+ 
+ 
+@@ -59,7 +65,7 @@ wire            timera_run = IK1 ? timera_run_ik1 : i_TIMERA_RUN; //IK1 = 0: ups
+ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     cycle_02 <= i_CYCLE_01;
+     if(cycle_02) timera_run_ik1 <= i_TIMERA_RUN;
+-end
++end else if(i_SS_WE) timera_run_ik1 <= i_SS_D[0]; //IK2
+ 
+ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     timera_cnt <= (i_CYCLE_31 & timera_run) | i_TEST_D2;
+@@ -67,12 +73,15 @@ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     timera_rst <= ~timera_run;
+ 
+     timera_ovfl_z <= timera_ovfl;
+-end
++end else if(i_SS_WE) {timera_cnt, timera_ld, timera_rst, timera_ovfl_z} <= i_SS_D[4:1]; //IK2
+ 
+-primitive_counter #(.WIDTH(10)) u_timera (
++wire    [9:0]   timera_q; //IK2
++wire            timera_cf; //IK2
++primitive_counter_ik2 #(.WIDTH(10)) u_timera (
+     .i_EMUCLK(i_EMUCLK), .i_PCEN_n(phi1pcen_n), .i_NCEN_n(phi1ncen_n),
+     .i_CNT(timera_cnt), .i_LD(timera_ld), .i_RST(~mrst_n | timera_rst),
+-    .i_D({i_CLKA1, i_CLKA2}), .o_Q(), .o_CO(timera_ovfl)
++    .i_D({i_CLKA1, i_CLKA2}), .o_Q(timera_q), .o_CO(timera_ovfl),
++    .i_SS_WE(i_SS_WE), .i_SS_Q(i_SS_D[15:6]), .i_SS_CF(i_SS_D[5]), .o_SS_CF(timera_cf)
+ );
+ 
+ assign  o_TIMERA_OVFL = timera_ld; //for CSM
+@@ -90,12 +99,15 @@ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     timerb_prescaler_ovfl_z <= timerb_prescaler_ovfl; //save carry
+ 
+     timerb_prescaler_cnt <= i_CYCLE_31;
+-end
++end else if(i_SS_WE) {timerb_prescaler_ovfl_z, timerb_prescaler_cnt} <= i_SS_D[17:16]; //IK2
+ 
+-primitive_counter #(.WIDTH(4)) u_timerb_prescaler (
++wire    [3:0]   timerb_prescaler_q; //IK2
++wire            timerb_prescaler_cf; //IK2
++primitive_counter_ik2 #(.WIDTH(4)) u_timerb_prescaler (
+     .i_EMUCLK(i_EMUCLK), .i_PCEN_n(phi1pcen_n), .i_NCEN_n(phi1ncen_n),
+     .i_CNT(timerb_prescaler_cnt), .i_LD(1'b0), .i_RST(~mrst_n),
+-    .i_D(4'd0), .o_Q(), .o_CO(timerb_prescaler_ovfl)
++    .i_D(4'd0), .o_Q(timerb_prescaler_q), .o_CO(timerb_prescaler_ovfl),
++    .i_SS_WE(i_SS_WE), .i_SS_Q(i_SS_D[22:19]), .i_SS_CF(i_SS_D[18]), .o_SS_CF(timerb_prescaler_cf)
+ );
+ 
+ //Timer B
+@@ -107,12 +119,15 @@ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     timerb_rst <= ~i_TIMERB_RUN;
+ 
+     timerb_ovfl_z <= timerb_ovfl;
+-end
++end else if(i_SS_WE) {timerb_cnt, timerb_ld, timerb_rst, timerb_ovfl_z} <= i_SS_D[26:23]; //IK2
+ 
+-primitive_counter #(.WIDTH(8)) u_timerb (
++wire    [7:0]   timerb_q; //IK2
++wire            timerb_cf; //IK2
++primitive_counter_ik2 #(.WIDTH(8)) u_timerb (
+     .i_EMUCLK(i_EMUCLK), .i_PCEN_n(phi1pcen_n), .i_NCEN_n(phi1ncen_n),
+     .i_CNT(timerb_cnt), .i_LD(timerb_ld), .i_RST(~mrst_n | timerb_rst),
+-    .i_D(i_CLKB), .o_Q(), .o_CO(timerb_ovfl)
++    .i_D(i_CLKB), .o_Q(timerb_q), .o_CO(timerb_ovfl),
++    .i_SS_WE(i_SS_WE), .i_SS_Q(i_SS_D[35:28]), .i_SS_CF(i_SS_D[27]), .o_SS_CF(timerb_cf)
+ );
+ 
+ 
+@@ -139,6 +154,12 @@ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+     end
+ 
+     o_IRQ_n <= ~(o_TIMERA_FLAG | o_TIMERB_FLAG);
+-end
++end else if(i_SS_WE) {o_TIMERA_FLAG, o_TIMERB_FLAG, o_IRQ_n} <= i_SS_D[38:36]; //IK2
++
++//IK2: the timer state vector
++assign  o_SS_Q = {o_TIMERA_FLAG, o_TIMERB_FLAG, o_IRQ_n,
++                  timerb_q, timerb_cf, timerb_cnt, timerb_ld, timerb_rst, timerb_ovfl_z,
++                  timerb_prescaler_q, timerb_prescaler_cf, timerb_prescaler_ovfl_z, timerb_prescaler_cnt,
++                  timera_q, timera_cf, timera_cnt, timera_ld, timera_rst, timera_ovfl_z, timera_run_ik1};
+ 
+ endmodule
+diff --git a/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timinggen.v b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timinggen.v
+index a42dc94..b70a766 100644
+--- a/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timinggen.v
++++ b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_timinggen.v
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause
+ // From ika-musume/IKAOPM 08a5b40 src/IKAOPM_modules/IKAOPM_timinggen.v lines 1-297, Raki (ika-musume), BSD-2-Clause.
+-// Unmodified.
++// Modified: our patch IK2 (state access); see patches/.
++// Arcade-Toaplan2MD patch IK2: frame position, phi1 phase and reset synchroniser read on o_SS_Q, written while i_SS_WE
+ module IKAOPM_timinggen #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET = 0) (
+     //chip clock
+     input   wire            i_EMUCLK, //emulator master clock
+@@ -46,7 +47,12 @@ module IKAOPM_timinggen #(parameter FULLY_SYNCHRONOUS = 1, parameter FAST_RESET
+     output  reg             o_CYCLE_15_31,
+ 
+     output  reg             o_CYCLE_29,
+-    output  reg             o_CYCLE_06_22
++    output  reg             o_CYCLE_06_22,
++
++    //IK2: state access
++    input   wire            i_SS_WE,
++    input   wire    [12:0]  i_SS_D,
++    output  wire    [12:0]  o_SS_Q
+ );
+ 
+ ///////////////////////////////////////////////////////////
+@@ -66,6 +72,8 @@ wire            mrst_n = o_MRST_n;
+ reg             ic_n_negedge = 1'b1; //IC_n negedge detector
+ reg             synced_mrst_n = 1'b0; //synchronized master reset
+ wire            phi1_init;
++wire    [3:0]   ss_ic_n_internal; //IK2: the synchroniser, from the generate branch
++wire    [1:0]   ss_phi1; //IK2: {phi1n, phi1p}
+ 
+ generate
+ if(FAST_RESET == 0) begin : FAST_RESET_0_clock_and_global_rst
+@@ -96,6 +104,8 @@ if(FULLY_SYNCHRONOUS == 0) begin : FULLY_SYNCHRONOUS_0_reset_syncchain
+     always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+         synced_mrst_n <= ic_n_internal[0];
+     end
++
++    assign  ss_ic_n_internal = {2'b00, ic_n_internal}; //IK2: read only in this form
+ end
+ else begin : FULLY_SYNCHRONOUS_1_reset_syncchain
+     //add two stage SR
+@@ -105,17 +115,19 @@ else begin : FULLY_SYNCHRONOUS_1_reset_syncchain
+     always @(posedge i_EMUCLK) if(!i_phiM_PCEN_n) begin 
+         ic_n_internal[0] <= i_IC_n; 
+         ic_n_internal[3:1] <= ic_n_internal[2:0]; //shift
+-    end
++    end else if(i_SS_WE) begin ic_n_internal[0] <= i_SS_D[7]; ic_n_internal[3:1] <= i_SS_D[10:8]; end //IK2
+ 
+     //ICn falling edge detector for phi1 phase initialization
+     always @(posedge i_EMUCLK) if(!i_phiM_PCEN_n) begin
+         ic_n_negedge <= ~ic_n_internal[2] & ic_n_internal[3];
+-    end
++    end else if(i_SS_WE) ic_n_negedge <= i_SS_D[11]; //IK2
+ 
+     //internal master reset
+     always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+         synced_mrst_n <= ic_n_internal[2];
+-    end
++    end else if(i_SS_WE) synced_mrst_n <= i_SS_D[12]; //IK2
++
++    assign  ss_ic_n_internal = ic_n_internal; //IK2
+ end
+ endgenerate
+ 
+@@ -163,6 +175,7 @@ end
+ 
+ //phi1 output(for reference)
+ assign  o_phi1 = phi1;
++assign  ss_phi1 = {1'b0, phi1}; //IK2: read only with user enables
+ 
+ generate
+ if(FAST_RESET == 0) begin : FAST_RESET_0_cenout
+@@ -186,18 +199,19 @@ if(FAST_RESET == 0) begin : FAST_RESET_0_phi1gen
+     always @(posedge i_EMUCLK) if(!i_phiM_PCEN_n) begin
+         if(phi1_init)   begin phi1p <= 1'b1;   phi1n <= 1'b1;  end //reset
+         else            begin phi1p <= ~phi1p; phi1n <= phi1p; end //toggle
+-    end
++    end else if(i_SS_WE) {phi1n, phi1p} <= i_SS_D[6:5]; //IK2
+ end
+ else begin : FAST_RESET_1_phi1gen
+     always @(posedge i_EMUCLK) if(!(i_phiM_PCEN_n & i_IC_n)) begin
+         if(phi1_init)   begin phi1p <= 1'b1;   phi1n <= 1'b1;  end //reset
+         else            begin phi1p <= ~phi1p; phi1n <= phi1p; end //toggle
+-    end
++    end else if(i_SS_WE) {phi1n, phi1p} <= i_SS_D[6:5]; //IK2
+ end
+ endgenerate
+ 
+ //phi1 output(for reference)
+ assign  o_phi1 = phi1p;
++assign  ss_phi1 = {phi1n, phi1p}; //IK2
+ 
+ generate
+ if(FAST_RESET == 0) begin : FAST_RESET_0_cenout
+@@ -232,7 +246,10 @@ always @(posedge i_EMUCLK) if(!phi1ncen_n) begin
+         if(timinggen_cntr == 5'h1F) timinggen_cntr <= 5'h0;
+         else                        timinggen_cntr <= timinggen_cntr + 5'h1;
+     end
+-end
++end else if(i_SS_WE) timinggen_cntr <= i_SS_D[4:0]; //IK2
++
++//IK2: the timing generator's state vector
++assign  o_SS_Q = {synced_mrst_n, ic_n_negedge, ss_ic_n_internal, ss_phi1, timinggen_cntr};
+ 
+ 
+ 
+diff --git a/_p9_fm/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_ik2.v b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_ik2.v
+new file mode 100644
+index 0000000..82c197c
+--- /dev/null
++++ b/rtl/modules/ikaopm/src/IKAOPM_modules/IKAOPM_ik2.v
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: BSD-2-Clause
++// From ika-musume/IKAOPM 08a5b40 src/IKAOPM_modules/IKAOPM_primitives.v lines 81-153 (primitive_counter), Raki (ika-musume), BSD-2-Clause.
++// Modified: Arcade-Toaplan2MD patch IK2 (PHASE9_1_SAVESTATE_PRE_RTL 5.5; see patches/): renamed, state port added, comment lines 95-126 left out.
++// IK2's counter: primitive_counter with its count and carry flop readable and written in one clock (i_SS_WE).
++module primitive_counter_ik2 #(parameter WIDTH = 4 ) (
++    input   wire                    i_EMUCLK,
++    input   wire                    i_PCEN_n,
++    input   wire                    i_NCEN_n,
++
++    input   wire                    i_CNT,
++    input   wire                    i_LD,
++    input   wire                    i_RST,
++
++    input   wire    [WIDTH-1:0]     i_D,
++    output  wire    [WIDTH-1:0]     o_Q,
++    output  wire                    o_CO,
++
++    input   wire                    i_SS_WE, //IK2: write the count and the carry flop
++    input   wire    [WIDTH-1:0]     i_SS_Q,
++    input   wire                    i_SS_CF,
++    output  wire                    o_SS_CF  //IK2: the carry flop
++);
++
++localparam COUNTER_MAX = (2**WIDTH) - 1;
++reg     [WIDTH-1:0]     counter;
++reg                     counter_full;
++
++always @(posedge i_EMUCLK) begin
++    if(!i_PCEN_n) begin
++        if(i_RST) counter <= {WIDTH{1'b0}};
++        else begin
++            if(i_LD) counter <= i_D;
++            else begin
++                if(i_CNT) begin
++                    counter <= (counter == COUNTER_MAX) ? {WIDTH{1'b0}} : counter + {{(WIDTH - 1){1'b0}}, 1'b1};
++                end
++            end
++        end
++    end
++
++    if(!i_NCEN_n) begin
++        counter_full <= counter == COUNTER_MAX;
++    end
++
++    if(i_SS_WE) begin
++        counter <= i_SS_Q;
++        counter_full <= i_SS_CF;
++    end
++end
++
++assign  o_CO = counter_full & i_CNT;
++assign  o_Q = counter;
++assign  o_SS_CF = counter_full;
++
++endmodule

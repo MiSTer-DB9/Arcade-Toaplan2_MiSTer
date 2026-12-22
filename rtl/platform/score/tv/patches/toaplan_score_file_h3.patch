@@ -1,0 +1,79 @@
+diff --git a/rtl/platform/score/tv/toaplan_score_file.sv b/rtl/platform/score/tv/toaplan_score_file.sv
+index 062c6b3b4c4a0618e74d7a2c8e49a0168ecd3356..547c9b9204763c7e6f87790e3381118047a6e0e8 100644
+--- a/rtl/platform/score/tv/toaplan_score_file.sv
++++ b/rtl/platform/score/tv/toaplan_score_file.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_score_file.sv lines 1-140, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: a restore walk that does not match, or an abandoned hold, is a failure; after four in a boot no scan runs, so the table is never marked restored and the file's bank is left alone (H3; patches/toaplan_score_file_h3.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Optional index-2 tail: HSC1, big-endian title ID, and declared score bytes.
+ // FixEight keeps its legacy 128-byte EEPROM at the front of the file.
+@@ -21,6 +21,7 @@ module toaplan_score_file (
+     output logic        hold_request,
+     output logic        walk_start, walk_restore, walk_check_guards,
+     input  logic        walk_done, walk_matched, capture,
++    input  logic        abandon,    // H3: the hold not granted in time, or the walk stalled under it
+     input  logic [7:0]  walk_offset, capture_data,
+     output logic [7:0]  walk_data
+ );
+@@ -31,6 +32,8 @@ module toaplan_score_file (
+     logic [8:0] rx_count;
+     logic [7:0] score_ram [0:511];
+     logic [7:0] host_q;
++    logic [2:0] fails;    // H3: failed restore attempts this boot
++    logic gave_up;        // H3: the fourth failed: no scan until the next boot
+     wire [26:0] prefix = prefix_eeprom ? 27'd128 : 27'd0;
+     wire [26:0] local_addr = host_addr-prefix;
+     wire [8:0] file_bytes = score_bytes+9'd8;
+@@ -40,7 +43,7 @@ module toaplan_score_file (
+     wire rx_tail = rx && layout_valid && host_addr>=prefix && wr;
+     wire rx_in_order = local_addr=={18'd0,rx_count} && rx_count<file_bytes;
+     wire rx_payload = rx_tail && rx_in_order && local_addr>=27'd8;
+-    wire scan = state==IDLE && frame_start && live && layout_valid && !scan_block && !rx && !tx;
++    wire scan = state==IDLE && frame_start && live && layout_valid && !scan_block && !rx && !tx && !gave_up;
+     wire apply = state==ACQUIRE && paused && live;
+     wire publish = state==SCAN && walk_done && walk_matched && !collision &&
+                    !changed_during_capture && !tx && !rx;
+@@ -77,6 +80,8 @@ module toaplan_score_file (
+             rx_count <= 0;
+             rx_bad <= 1'b0;
+             tx_complete <= 1'b0;
++            fails <= '0;       // H3
++            gave_up <= 1'b0;   // H3
+         end else begin
+             if (rx_tail) begin
+                 if (!rx_in_order || (rx_count<9'd8 && host_data!=header_byte)) rx_bad <= 1'b1;
+@@ -104,6 +109,8 @@ module toaplan_score_file (
+                 state <= IDLE;
+                 initialized <= 1'b0;
+                 if (valid) restore_pending <= 1'b1;
++                fails <= '0;       // H3
++                gave_up <= 1'b0;   // H3
+             end else case (state)
+                 IDLE: if (scan) begin
+                     state <= SCAN;
+@@ -126,11 +133,21 @@ module toaplan_score_file (
+                         end
+                     end
+                 end
+-                ACQUIRE: if (apply) state <= APPLY;
+-                APPLY: if (walk_done) begin
++                ACQUIRE: if (abandon) begin    // H3: nothing written; one failure
++                    state <= IDLE;
++                    fails <= fails+3'd1;
++                    if (fails==3'd3) gave_up <= 1'b1;
++                end else if (apply) state <= APPLY;
++                APPLY: if (abandon) begin    // H3: stalled under the hold: give up
++                    state <= IDLE;
++                    gave_up <= 1'b1;
++                end else if (walk_done) begin
+                     if (walk_matched) begin
+                         restore_pending <= 1'b0;
+                         initialized <= 1'b1;
++                    end else begin    // H3: a guard moved; one failure
++                        fails <= fails+3'd1;
++                        if (fails==3'd3) gave_up <= 1'b1;
+                     end
+                     state <= IDLE;
+                 end

@@ -1,0 +1,96 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index c90e724..62cd250 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295.v lines 1-178, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+diff --git a/rtl/modules/jt6295/hdl/jt6295_acc.v b/rtl/modules/jt6295/hdl/jt6295_acc.v
+index 8803b34..1da1dfd 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_acc.v
++++ b/rtl/modules/jt6295/hdl/jt6295_acc.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_acc.v lines 1-91, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+diff --git a/rtl/modules/jt6295/hdl/jt6295_adpcm.v b/rtl/modules/jt6295/hdl/jt6295_adpcm.v
+index 7cd91f8..a04a0c3 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_adpcm.v
++++ b/rtl/modules/jt6295/hdl/jt6295_adpcm.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_adpcm.v lines 1-211, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+diff --git a/rtl/modules/jt6295/hdl/jt6295_ctrl.v b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+index e5795bb..76b8f91 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_ctrl.v
++++ b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_ctrl.v lines 1-165, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+diff --git a/rtl/modules/jt6295/hdl/jt6295_rom.v b/rtl/modules/jt6295/hdl/jt6295_rom.v
+index c5b2942..cd16843 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_rom.v
++++ b/rtl/modules/jt6295/hdl/jt6295_rom.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_rom.v lines 1-81, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+diff --git a/rtl/modules/jt6295/hdl/jt6295_serial.v b/rtl/modules/jt6295/hdl/jt6295_serial.v
+index 70dc70f..8f4caa3 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_serial.v
++++ b/rtl/modules/jt6295/hdl/jt6295_serial.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_serial.v lines 1-146, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+diff --git a/rtl/modules/jt6295/hdl/jt6295_sh_rst.v b/rtl/modules/jt6295/hdl/jt6295_sh_rst.v
+index 47cd616..8a0055b 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_sh_rst.v
++++ b/rtl/modules/jt6295/hdl/jt6295_sh_rst.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_sh_rst.v lines 1-54, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+ 
+     JT6295 is free software: you can redistribute it and/or modify
+diff --git a/rtl/modules/jt6295/hdl/jt6295_timing.v b/rtl/modules/jt6295/hdl/jt6295_timing.v
+index 1510189..13817a9 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_timing.v
++++ b/rtl/modules/jt6295/hdl/jt6295_timing.v
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // From jotego/jt6295 7d76b0be hdl/jt6295_timing.v lines 1-64, Jose Tejada Gomez, GPL-3.0-or-later.
+-// Unmodified.
++// Modified for Arcade-Toaplan2MD: see rtl/modules/jt6295/patches.
+ /*  This file is part of JT6295.
+     JT6295 program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by

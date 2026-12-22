@@ -1,0 +1,94 @@
+diff --git a/rtl/platform/toaplan_sdram.sv b/rtl/platform/toaplan_sdram.sv
+index 3b6b30e..e707ed6 100644
+--- a/rtl/platform/toaplan_sdram.sv
++++ b/rtl/platform/toaplan_sdram.sv
+@@ -1,11 +1,12 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_sdram.sv lines 1-124, TheJesusFish, GPL-3.0-or-later.
+-// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6.
++// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_sdram #(
+     parameter int INIT_PAUSE=20000,
+     parameter int CAP_DELAY=1,
+     parameter int CPU_WORDS=2,
+-    parameter int CPU_SET_BITS=9
++    parameter int CPU_SET_BITS=9,
++    parameter int FETCH_DIRECT=0             // 1: slot 0 is a four-word line for t2_prog_fetch, no program cache
+ ) (
+     input  logic                 clk, rst, run, has_oki,
+     input  logic                 preload, preload_write,
+@@ -20,6 +21,10 @@ module toaplan_sdram #(
+     output logic                 cpu_response,
+     input  logic                 cpu_consume,
+     output logic [15:0]          cpu_data,
++    input  logic                 s0_rd,             // direct slot 0 (FETCH_DIRECT): the request, its word, the first beat
++    input  logic [17:0]          s0_addr,
++    output logic                 s0_dst, s0_busy,
++    output logic [15:0]          s0_rdata,
+     input  logic [2:0]           gfx_request,
+     output logic [2:0]           gfx_ready,
+     input  logic [2:0][21:0]     gfx_addr,
+@@ -38,6 +43,7 @@ module toaplan_sdram #(
+     inout  wire [15:0]           sdram_dq
+ );
+     import toaplan_rom_pkg::*;
++    localparam int S0_DW = (FETCH_DIRECT != 0) ? 64 : 16*CPU_WORDS;
+     // Independent of the raster and its reset: one refresh per chip each
+     // 500 clocks (6.17 us at 81 MHz), including during long downloads.
+     logic [8:0] refresh_count;
+@@ -48,17 +54,28 @@ module toaplan_sdram #(
+     end
+     wire io_reset = rst || !run || !initialized || preload;
+     wire [4:0] slot_read, slot_busy, slot_done;
+-    wire [16*CPU_WORDS-1:0] slot_cpu;
++    wire [S0_DW-1:0] slot_cpu;
+     wire [17:0] cpu_burst_addr;
+     wire [15:0] slot_oki;
+     wire [2:0][63:0] slot_gfx;
+     wire [2:0][22:0] gfx_slot_addr;
+-    toaplan_program_cache #(.WORDS(CPU_WORDS),.SET_BITS(CPU_SET_BITS)) cpu (
+-        .clk(clk),.rst(io_reset),.request(cpu_request),.ready(cpu_ready),.address(cpu_addr),
+-        .response(cpu_response),.consume(cpu_consume),.data(cpu_data),
+-        .slot_read(slot_read[0]),.slot_address(cpu_burst_addr),.slot_busy(slot_busy[0]),
+-        .slot_done(slot_done[0]),.slot_data(slot_cpu)
+-    );
++    wire [15:0] rdata;
++    wire [11:0] slot_dst;
++    generate if (FETCH_DIRECT != 0) begin : direct
++        assign slot_read[0] = s0_rd;
++        assign cpu_burst_addr = s0_addr;
++        assign {cpu_ready, cpu_response, cpu_data} = '0;
++    end else begin : cached
++        toaplan_program_cache #(.WORDS(CPU_WORDS),.SET_BITS(CPU_SET_BITS)) cpu (
++            .clk(clk),.rst(io_reset),.request(cpu_request),.ready(cpu_ready),.address(cpu_addr),
++            .response(cpu_response),.consume(cpu_consume),.data(cpu_data),
++            .slot_read(slot_read[0]),.slot_address(cpu_burst_addr),.slot_busy(slot_busy[0]),
++            .slot_done(slot_done[0]),.slot_data(slot_cpu)
++        );
++    end endgenerate
++    assign s0_dst = slot_dst[0];
++    assign s0_busy = slot_busy[0];
++    assign s0_rdata = rdata;
+     genvar g;
+     generate for (g=0; g<3; g=g+1) begin : graphics
+         // One BL4 read is one row of two neighbouring cells from both halves (t2_rom_layout).
+@@ -99,7 +116,7 @@ module toaplan_sdram #(
+     // physical clock. Five ROM clients occupy two mirror pairs on chip zero.
+     ikautil_sdram #(
+         .FREQ(95),.BL0(4),.BL1(4),.DQM_SHARED(1),.RFSHCNT(1),.INIT_PAUSE(INIT_PAUSE),.CAP_DELAY(CAP_DELAY),
+-        .SLOT0_DW(16*CPU_WORDS),.SLOT1_DW(16),.SLOT4_DW(64),.SLOT5_DW(64),.SLOT6_DW(64),
++        .SLOT0_DW(S0_DW),.SLOT1_DW(16),.SLOT4_DW(64),.SLOT5_DW(64),.SLOT6_DW(64),
+         .SLOT0_SA(23'd0),.SLOT1_SA(OKI_BASE[22:0]),.SLOT4_SA(GP0_BASE[22:0]),.SLOT5_SA(GP1_BASE[22:0]),.SLOT6_SA(GP0_BASE[22:0]),
+         .SLOT2_EN(0),.SLOT3_EN(0),.SLOT6_EN(1),.SLOT7_EN(0),
+         .SLOT8_EN(0),.SLOT9_EN(0),.SLOT10_EN(0),.SLOT11_EN(0)
+@@ -107,6 +124,10 @@ module toaplan_sdram #(
+         .i_CLK(clk),.i_RST_n(!rst),.i_RFSH(refresh),.o_INIT_DONE(initialized),
+         .i_PRELOAD(preload),.i_PRELOAD_A(preload_addr),.i_PRELOAD_DI(preload_data),
+         .i_PRELOAD_WR(preload_write),.i_PRELOAD_RD(preload_read),.o_PRELOAD_BUSY(preload_busy),.o_PRELOAD_DO(preload_q),
++        .o_RDATA(rdata),
++        .o_SLOT0_DST(slot_dst[0]),.o_SLOT1_DST(slot_dst[1]),.o_SLOT2_DST(slot_dst[2]),.o_SLOT3_DST(slot_dst[3]),
++        .o_SLOT4_DST(slot_dst[4]),.o_SLOT5_DST(slot_dst[5]),.o_SLOT6_DST(slot_dst[6]),.o_SLOT7_DST(slot_dst[7]),
++        .o_SLOT8_DST(slot_dst[8]),.o_SLOT9_DST(slot_dst[9]),.o_SLOT10_DST(slot_dst[10]),.o_SLOT11_DST(slot_dst[11]),
+         .i_SLOT0_A({5'd0,cpu_burst_addr}),.i_SLOT0_RD(slot_read[0]),.o_SLOT0_BUSY(slot_busy[0]),
+         .o_SLOT0_RDY(slot_done[0]),.o_SLOT0_DO(slot_cpu),
+         .i_SLOT1_A({6'd0,oki_addr[17:1]}),.i_SLOT1_RD(slot_read[1]),.o_SLOT1_BUSY(slot_busy[1]),

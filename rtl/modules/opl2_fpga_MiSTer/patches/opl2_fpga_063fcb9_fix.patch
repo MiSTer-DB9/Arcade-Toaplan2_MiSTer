@@ -1,0 +1,201 @@
+diff -u a/src/calc_phase_inc.sv b/src/calc_phase_inc.sv
+--- a/src/calc_phase_inc.sv	2026-11-21 14:39:30.586847800 -0600
++++ b/src/calc_phase_inc.sv	2026-11-21 14:39:30.639435900 -0600
+@@ -61,11 +61,20 @@
+     logic signed [REG_FNUM_WIDTH+2**REG_BLOCK_WIDTH-1-1:0] pre_mult_p0;
+     logic signed [REG_FNUM_WIDTH+2**REG_BLOCK_WIDTH-1-1:0] pre_mult_p1 = 0;
+     logic signed [PHASE_ACC_WIDTH-1:0] post_mult_p2 = 0;
+-    logic [VIB_VAL_WIDTH-1:0] vib_val_p2;
+     logic [PIPELINE_DELAY:1] vib_p;
+     logic [$clog2(30)-1:0] multiplier_p1 = 0;
+ 
+-    always_comb pre_mult_p0 = (fnum << block) >> 1;
++    logic signed [VIB_VAL_WIDTH:0] vib_val_p0;
++    logic [REG_FNUM_WIDTH:0] fnum_vib_p0;
++
++    logic signed [REG_FNUM_WIDTH:0] fnum_ext_p0;
++    logic signed [REG_FNUM_WIDTH:0] vib_ext_p0;
++
++    always_comb fnum_ext_p0 = $signed({1'b0, fnum});
++    // sign-extend explicitly: a mixed signed/unsigned expression would zero-extend
++    always_comb vib_ext_p0 = vib ? {{(REG_FNUM_WIDTH-VIB_VAL_WIDTH){vib_val_p0[VIB_VAL_WIDTH]}}, vib_val_p0} : '0;
++    always_comb fnum_vib_p0 = fnum_ext_p0 + vib_ext_p0;
++    always_comb pre_mult_p0 = ({8'b0, fnum_vib_p0} << block) >> 1;
+ 
+     always_ff @(posedge clk)
+         unique case (mult)
+@@ -100,11 +109,7 @@
+         .out(vib_p)
+     );
+ 
+-    always_comb
+-        if (vib_p[2])
+-            phase_inc_p2 = post_mult_p2 + vib_val_p2;
+-        else
+-            phase_inc_p2 = post_mult_p2;
++    always_comb phase_inc_p2 = post_mult_p2;
+ 
+     /*
+      * Calculate vib_val
+diff -u a/src/envelope_generator.sv b/src/envelope_generator.sv
+--- a/src/envelope_generator.sv	2026-11-21 14:39:30.280923700 -0600
++++ b/src/envelope_generator.sv	2026-11-21 14:39:30.331094000 -0600
+@@ -229,6 +229,16 @@
+     /*
+      * Calculate am_val
+      */
++    logic [PIPELINE_DELAY:1] am_p;
++
++    pipeline_sr #(
++        .ENDING_CYCLE(PIPELINE_DELAY)
++    ) am_sr (
++        .clk,
++        .in(am),
++        .out(am_p)
++    );
++
+     tremolo tremolo (
+         .*
+     );
+@@ -287,6 +297,6 @@
+     always_comb tl_shifted_p2 = tl_p[2] << 2;
+ 
+     always_ff @(posedge clk)
+-        env_p3 <= env_int_p[2] + tl_shifted_p2 + ksl_add_p2 + (am ? am_val_p2 : 0); // max val 1044
++        env_p3 <= env_int_p[2] + tl_shifted_p2 + ksl_add_p2 + (am_p[2] ? am_val_p2 : 0); // max val 1044
+ endmodule
+ `default_nettype wire
+diff -u a/src/phase_generator.sv b/src/phase_generator.sv
+--- a/src/phase_generator.sv	2026-11-21 14:39:30.693660900 -0600
++++ b/src/phase_generator.sv	2026-11-21 14:39:30.746097300 -0600
+@@ -161,7 +161,7 @@
+      */
+     always_ff @(posedge clk)
+         if (pg_reset_p2)
+-            phase_acc_p3 <= 0;
++            phase_acc_p3 <= phase_inc_p2;
+         else
+             phase_acc_p3 <= phase_acc_p2 + phase_inc_p2;
+ 
+diff -u a/src/tremolo.sv b/src/tremolo.sv
+--- a/src/tremolo.sv	2026-11-21 14:39:30.384217000 -0600
++++ b/src/tremolo.sv	2026-11-21 14:39:30.433970100 -0600
+@@ -51,39 +51,35 @@
+     input wire dam, // depth of tremolo
+     output logic [AM_VAL_WIDTH-1:0] am_val_p2 = 0
+ );
+-    localparam PIPELINE_DELAY = 2;
++    localparam TREMOLO_POSITIONS = 210;       // positions per cycle
++    localparam TREMOLO_SAMPLES_PER_POS = 64;  // samples per position
+ 
+-    logic [TREMOLO_INDEX_WIDTH-1:0] tremolo_index_p1 = '0;
+-    logic [TREMOLO_INDEX_WIDTH-8-1:0] am_val_tmp0_p1;
+-    logic [AM_VAL_WIDTH-1:0] am_val_tmp1_p1;
++    logic [$clog2(TREMOLO_SAMPLES_PER_POS)-1:0] sample_cnt = '1;
++    logic [$clog2(TREMOLO_POSITIONS)-1:0] tremolo_pos = 0;
++    logic [$clog2(TREMOLO_POSITIONS)-1:0] folded_p1;
++    logic first_sample = 1;
+     logic dam_p1 = 0;
+ 
+     /*
+      * Low-Frequency Oscillator (LFO)
+-     * 3.7 Hz (Sample Freq/2**14)
++     * 3.7 Hz: 210 positions of 64 samples, a triangle rising for 105 positions and falling for 105
+      */
+     always_ff @(posedge clk)
+-        if (sample_clk_en && op_num == 0)
+-            if (tremolo_index_p1 == TREMOLO_MAX_COUNT - 1)
+-                tremolo_index_p1 <= 0;
+-            else
+-                tremolo_index_p1 <= tremolo_index_p1 + 1;
++        if (sample_clk_en && op_num == 0) begin
++            first_sample <= 0;
++            sample_cnt <= sample_cnt + 1;
++            if (sample_cnt == TREMOLO_SAMPLES_PER_POS - 1 && !first_sample)
++                tremolo_pos <= tremolo_pos == TREMOLO_POSITIONS - 1 ? 0 : tremolo_pos + 1;
++        end
+ 
+-    always_comb am_val_tmp0_p1 = tremolo_index_p1 >> 8;
+-
+-    always_comb
+-        if (am_val_tmp0_p1 > 26)
+-            am_val_tmp1_p1 = 2*26 + ~am_val_tmp0_p1;
+-        else
+-            am_val_tmp1_p1 = am_val_tmp0_p1;
++    always_comb folded_p1 = tremolo_pos < TREMOLO_POSITIONS/2 ? tremolo_pos : TREMOLO_POSITIONS - tremolo_pos;
+ 
+     always_ff @(posedge clk) begin
+         dam_p1 <= dam;
+-
+         if (dam_p1)
+-            am_val_p2 <= am_val_tmp1_p1;
++            am_val_p2 <= folded_p1 >> 2;
+         else
+-            am_val_p2 <= am_val_tmp1_p1 >> 2;
++            am_val_p2 <= folded_p1 >> 4;
+     end
+ endmodule
+ `default_nettype wire
+diff -u a/src/vibrato.sv b/src/vibrato.sv
+--- a/src/vibrato.sv	2026-11-21 14:39:30.484459400 -0600
++++ b/src/vibrato.sv	2026-11-21 14:39:30.533802300 -0600
+@@ -48,37 +48,39 @@
+ (
+     input wire clk,
+     input wire sample_clk_en,
++    input wire [OP_NUM_WIDTH-1:0] op_num,
+     input wire [REG_FNUM_WIDTH-1:0] fnum,
+     input wire dvb,
+-    output logic [VIB_VAL_WIDTH-1:0] vib_val_p2 = 0
++    output logic signed [VIB_VAL_WIDTH:0] vib_val_p0
+ );
+     localparam VIBRATO_INDEX_WIDTH = 13;
+ 
+-    logic [VIBRATO_INDEX_WIDTH-1:0] vibrato_index_p1 = 0;
+-    logic [VIB_VAL_WIDTH-1:0] delta0_p1;
+-    logic [VIB_VAL_WIDTH-1:0] delta1_p1;
+-    logic [VIB_VAL_WIDTH-1:0] delta2_p1;
+-    logic [REG_FNUM_WIDTH-1:0] fnum_p1 = 0;
+-    logic dvb_p1 = 0;
+-
+-    always_ff @(posedge clk) begin
+-        fnum_p1 <= fnum;
+-        dvb_p1 <= dvb;
+-    end
++    logic [VIBRATO_INDEX_WIDTH-1:0] vibrato_index = '1;
++    logic [VIBRATO_INDEX_WIDTH-1:0] vibrato_index_now;
++    logic [2:0] vibpos;
++    logic [VIB_VAL_WIDTH-1:0] range;
+ 
+     /*
+      * Low-Frequency Oscillator (LFO)
+-     * 6.07Hz (Sample Freq/2**13)
++     * 6.07Hz (Sample Freq/2**13), eight positions of 1024 samples
+      */
+     always_ff @(posedge clk)
+-        if (sample_clk_en)
+-            vibrato_index_p1 <= vibrato_index_p1 + 1;
++        if (sample_clk_en && op_num == 0)
++            vibrato_index <= vibrato_index + 1;
+ 
+-    always_comb delta0_p1 = fnum_p1 >> 7;
+-    always_comb delta1_p1 = ((vibrato_index_p1 >> 10) & 3) == 3 ? delta0_p1 >> 1 : delta0_p1;
+-    always_comb delta2_p1 = !dvb_p1 ? delta1_p1 >> 1 : delta1_p1;
++    // operator 0 is evaluated in the cycle of its own pulse: give it the value the counter is about to take
++    always_comb vibrato_index_now = (sample_clk_en && op_num == 0) ? vibrato_index + 1'b1 : vibrato_index;
++    always_comb vibpos = vibrato_index_now[VIBRATO_INDEX_WIDTH-1 -: 3];
+ 
+-    always_ff @(posedge clk)
+-        vib_val_p2 <= ((vibrato_index_p1 >> 10) & 4) != 0 ? ~delta2_p1 : delta2_p1;
++    always_comb begin
++        range = fnum >> 7;
++        if (vibpos[1:0] == 0)
++            range = 0;
++        else if (vibpos[0])
++            range = range >> 1;
++        if (!dvb)
++            range = range >> 1;
++        vib_val_p0 = vibpos[2] ? -$signed({1'b0, range}) : $signed({1'b0, range});
++    end
+ endmodule
+ `default_nettype wire

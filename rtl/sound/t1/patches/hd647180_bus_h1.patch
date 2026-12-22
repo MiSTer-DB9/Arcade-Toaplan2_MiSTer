@@ -1,0 +1,46 @@
+diff --git a/rtl/sound/t1/hd647180_bus.sv b/rtl/sound/t1/hd647180_bus.sv
+index d37e673..3b35b2e 100644
+--- a/rtl/sound/t1/hd647180_bus.sv
++++ b/rtl/sound/t1/hd647180_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-Toaplan1_MiSTer ba9ce36 rtl/hd647180_bus.sv lines 1-82, TheJesusFish, GPL-3.0 (repository LICENSE).
+-// Unmodified.
++// Modified: patch H1 (one T80 enable; cycle starts from raizing_z80's registered strobes); see patches/.
+ // hd647180_bus.sv : the HD647180X wait-state generator and refresh controller around the T80 in HD64180 states (boards 5/6).
+ // Hitachi U94 HD647180X manual: section 4 (DCNTL; table 4-2: memory MWI, external I/O IWI+1, on-chip I/O 0, INT0 acknowledge
+ // 2/4/5/6 waits; reset MWI = IWI = 11), section 9 (RCR; a refresh cycle every 10/20/40/80 states, 2 or 3 states long; reset
+@@ -34,7 +34,7 @@ reg        pend = 1'b0;                 // refresh requested
+ reg  [1:0] hold = 2'd0;                 // refresh states still to come
+ reg  [2:0] wcnt = 3'd0;                 // wait states still to come
+ reg        wreg = 1'b1;
+-reg        cp_l = 1'b0, sup_q = 1'b0, mreq_l = 1'b1, iorq_l = 1'b1, m1_l = 1'b1;
++reg        cp_l = 1'b0, sup_q = 1'b0, mreq_l = 1'b1, iorq_l = 1'b1;
+ 
+ wire       step  = cen_p && !cp_l;                              // one phi state
+ wire [6:0] ival  = 7'd10 << cyc;                                // 10, 20, 40, 80 states
+@@ -53,7 +53,7 @@ assign st      = en ? { mwi, iwi, refe, refw, cyc, pend, tmr } : 16'd0;
+ always @(posedge clk) begin
+     cp_l <= cen_p;
+     if ( step ) sup_q <= start || hold != 2'd0;
+-    if ( tstep ) begin mreq_l <= mreq_n; iorq_l <= iorq_n; m1_l <= m1_n; end   // strobes before this T80 state
++    mreq_l <= mreq_n; iorq_l <= iorq_n;   // the strobes one clock ago
+     if ( rst ) begin
+         mwi <= 2'd3; iwi <= 2'd3; refe <= 1'b1; refw <= 1'b1; cyc <= 2'd0;
+         tmr <= 7'd0; pend <= 1'b0; hold <= 2'd0; wcnt <= 3'd0; wreg <= 1'b1;
+@@ -72,12 +72,10 @@ always @(posedge clk) begin
+             if ( start ) hold <= refw ? 2'd2 : 2'd1;   // 3 or 2 states with this one
+             else if ( hold != 2'd0 ) hold <= hold - 2'd1;
+         end
+-        if ( tstep ) begin   // at T1 to T2: the first state that samples WAIT
+-            if ( !mreq_n && mreq_l ) begin wcnt <= { 1'b0, mwi }; wreg <= mwi == 2'd0; end
+-            else if ( !iorq_n && iorq_l && m1_n && ext ) begin wcnt <= { 1'b0, iwi }; wreg <= iwi == 2'd0; end   // the T80 adds one
+-            else if ( !m1_n && m1_l && mreq_n ) begin wcnt <= ackw; wreg <= ackw == 3'd0; end
+-            else if ( wcnt != 3'd0 ) begin wcnt <= wcnt - 3'd1; wreg <= wcnt == 3'd1; end
+-        end
++        if ( !mreq_n && mreq_l ) begin wcnt <= { 1'b0, mwi }; wreg <= mwi == 2'd0; end   // memory or fetch: T2's first clock
++        else if ( !iorq_n && iorq_l && !m1_n ) begin wcnt <= ackw; wreg <= ackw == 3'd0; end   // INT0 acknowledge: T2's first clock
++        else if ( !iorq_n && iorq_l && ext ) begin wcnt <= { 1'b0, iwi } + 3'd1; wreg <= 1'b0; end   // external I/O: from the T80's own wait
++        else if ( tstep && wcnt != 3'd0 ) begin wcnt <= wcnt - 3'd1; wreg <= wcnt == 3'd1; end   // one wait per T80 state
+     end
+ end
+ 

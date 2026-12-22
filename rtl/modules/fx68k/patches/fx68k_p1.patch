@@ -1,0 +1,39 @@
+diff --git a/rtl/modules/fx68k/fx68k.sv b/rtl/modules/fx68k/fx68k.sv
+index 72315d9..f9c5830 100644
+--- a/rtl/modules/fx68k/fx68k.sv
++++ b/rtl/modules/fx68k/fx68k.sv
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ // From ijor/fx68k 0602ee4 fx68k.sv lines 1-2707, Jorge Cwik, GPL-3.0.
+-// Unmodified.
++// Modified: bus_start, addr_valid and bus_write outputs, the bus controller's S0, addrOe and write flag (P1); see patches/fx68k_p1.patch.
+ //
+ // FX68K
+ //
+@@ -162,7 +162,10 @@ module fx68k(
+ 	input BRn, BGACKn,
+ 	input IPL0n, input IPL1n, input IPL2n,
+ 	input [15:0] iEdb, output [15:0] oEdb,
+-	output [23:1] eab
++	output [23:1] eab,
++	output bus_start,		// bus cycle in S0
++	output addr_valid,		// eab holds this bus cycle's address, S1 to the end
++	output bus_write		// this bus cycle writes, set at its request before S0
+ 	);
+ 	
+ 	// wire clock = Clks.clk;
+@@ -329,11 +332,14 @@ module fx68k(
+ 	
+ 	wire [3:0] tvn;
+ 	wire waitBusCycle, busStarting;
++	assign bus_start = busStarting;
+ 	wire BusRetry = 1'b0;
+ 	wire busAddrErr;
+ 	wire bciWrite;						// Last bus cycle was write
++	assign bus_write = bciWrite;
+ 	wire bgBlock, busAvail;
+ 	wire addrOe;
++	assign addr_valid = addrOe;
+ 
+ 	wire busIsByte = Nanod.busByte & (Irdecod.isByte | Irdecod.isMovep);
+ 	wire aob0;

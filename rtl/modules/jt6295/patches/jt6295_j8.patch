@@ -1,0 +1,52 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index c69edd5..e93e118 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -62,6 +62,7 @@ parameter PHRASE_END=2; // 0 = the stop byte's high nibble plays, 1 = both its n
+                         // 2 = it is not played, the last value is held two samples and busy falls at the next sample
+ parameter TRX_RESTART=1; // 1 = per-voice stops, a start to a busy voice ignored, a replaced voice restarts clean
+ parameter STATUS_SHEET=1; // 1 = status bits timed as the data sheet's start and stop figures
++parameter TBL_ATOMIC=1; // 1 = a start is handed to the voices only with its whole table entry
+ // synthesis translate_off
+ initial if( PHRASE_END < 0 || PHRASE_END > 2 ) $fatal(1, "jt6295: PHRASE_END must be 0, 1 or 2");
+ // synthesis translate_on
+@@ -188,7 +189,7 @@ jt6295_rom #(.RST_ALL(RST_ALL)) u_rom(
+ 
+ // CPU interface
+ 
+-jt6295_ctrl #(.RST_ALL(RST_ALL), .TRX_RESTART(TRX_RESTART)) u_ctrl(
++jt6295_ctrl #(.RST_ALL(RST_ALL), .TRX_RESTART(TRX_RESTART), .TBL_ATOMIC(TBL_ATOMIC)) u_ctrl(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen1       ( cen_sr        ),
+diff --git a/rtl/modules/jt6295/hdl/jt6295_ctrl.v b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+index 37dab06..5742a40 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_ctrl.v
++++ b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_ctrl #(parameter RST_ALL=1, TRX_RESTART=1)(
++module jt6295_ctrl #(parameter RST_ALL=1, TRX_RESTART=1, TBL_ATOMIC=1)(
+     input                  rst,
+     input                  clk,
+     input                  cen4,
+@@ -207,10 +207,13 @@ always @(posedge clk) begin
+             4: new_stop [17:16] <= rom_data[1:0];
+             5: new_stop [15: 8] <= rom_data;
+             6: begin
+-                start       <= ch;
+-                start_addr  <= new_start;
+-                stop_addr   <= {new_stop[17:8], rom_data} ;
+-                att         <= new_att;
++                // TBL_ATOMIC: the start and its entry are published on the clock the last byte is taken
++                if( !TBL_ATOMIC || (!wrom && rom_ok) ) begin
++                    start       <= ch;
++                    start_addr  <= new_start;
++                    stop_addr   <= {new_stop[17:8], rom_data} ;
++                    att         <= new_att;
++                end
+                 push        <= 0;
+             end
+         endcase

@@ -1,0 +1,48 @@
+diff --git a/rtl/sound/rz/raizing_z80.sv b/rtl/sound/rz/raizing_z80.sv
+index 0de7a7e..9e8fc78 100644
+--- a/rtl/sound/rz/raizing_z80.sv
++++ b/rtl/sound/rz/raizing_z80.sv
+@@ -1,5 +1,5 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/sound/raizing_sound.sv lines 1780-1998, TheJesusFish, BSD-3-Clause.
+-// Unmodified.
++// Modified: patch R3 (Z180 in, Z_MCE out, no refresh MREQ at Z180 = 1); see patches/.
+ // SPDX-License-Identifier: BSD-3-Clause
+ // The raizing_z80 module below is distributed under BSD-3-Clause.
+ // T80 wrapper: T80s-style bus strobes, canonical-boundary hold, register-image restore via REG/DIR.
+@@ -8,6 +8,7 @@ module raizing_z80 #(
+     parameter integer RESTORE_TIMEOUT_CYCLES=16384
+ ) (
+     input clk,reset,cen,wait_n,int_n,hold_request,
++    input Z180,
+     input tri1 nmi_n,busrq_n,
+     output busak_n,
+     input canonical_hold,
+@@ -21,7 +22,8 @@ module raizing_z80 #(
+     input [7:0] data_in,
+     output [7:0] data_out,
+     output reg rd_n,wr_n,mreq_n,iorq_n,
+-    output m1_n,halt_n
++    output m1_n,halt_n,
++    output Z_MCE
+ );
+     localparam [2:0] RUN=0, RESET_CORE=1, PRIME_REGISTERS=2, INJECT_JP=3,
+         FINAL_REGISTERS=4, RESTORE_FINISH=5, RESTORE_FAILED=6;
+@@ -105,7 +107,8 @@ module raizing_z80 #(
+         .IORQ(io_cycle),.NoRead(no_read),.Write(write_cycle),.RFSH_n(),.HALT_n(core_halt_n),
+         .BUSAK_n(core_busak_n),.A(core_address),.DInst(private_bus ? 8'hc3 : data_in),.DI(read_data),
+         .DO(core_data_out),.MC(mc),.TS(ts),.IntCycle_n(int_cycle_n),.IntE(),.Stop(),
+-        .R800_mode(1'b0),.out0(1'b0),.REG(registers),.DIRSet(register_restore),.DIR(register_image)
++        .R800_mode(1'b0),.out0(1'b0),.REG(registers),.DIRSet(register_restore),.DIR(register_image),
++        .Z180(Z180),.Z_MCE(Z_MCE)
+     );
+ 
+     always @(posedge clk) begin
+@@ -208,7 +211,7 @@ module raizing_z80 #(
+                 if(ts==1 || (ts==2 && !wait_n)) begin
+                     rd_n<=!int_cycle_n; mreq_n<=!int_cycle_n; iorq_n<=int_cycle_n;
+                 end
+-                if(ts==3) mreq_n<=0;
++                if(ts==3 && !Z180) mreq_n<=0;
+             end else if(ts==1 || (ts==2 && !wait_n)) begin
+                 if(!no_read && !write_cycle) rd_n<=0;
+                 if(write_cycle) wr_n<=0;

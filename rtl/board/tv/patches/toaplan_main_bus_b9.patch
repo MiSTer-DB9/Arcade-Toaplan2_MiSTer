@@ -1,0 +1,56 @@
+diff --git a/rtl/board/tv/toaplan_main_bus.sv b/rtl/board/tv/toaplan_main_bus.sv
+index 96ccc06..edb8ba6 100644
+--- a/rtl/board/tv/toaplan_main_bus.sv
++++ b/rtl/board/tv/toaplan_main_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_main_bus.sv lines 1-196, TheJesusFish, GPL-3.0-or-later.
+-// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8); see patches/toaplan_main_bus_b.patch.
++// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // One outstanding transfer. Both responders must share the synchronous reset.
+ module toaplan_main_bus (
+@@ -7,6 +7,7 @@ module toaplan_main_bus (
+     output logic        paused,
+     input  t2_board_pkg::board_t board_id, // stable between resets
+     input  logic        phi1_en, phi2_en,      // the CPU's phases from t2_clocken
++    input  logic        phase_next,            // t2_clocken has a phase next clock
+     input  logic [2:0]  ipl_n,
+     output logic        iack,
+     output logic        peripheral_reset,
+@@ -35,6 +36,13 @@ module toaplan_main_bus (
+     input  logic        rom_ready, rom_hold,
+     input  logic [15:0] rom_data,
+ 
++    // the repay of waits our memory adds beyond the board's (t2_cpu_repay): debt, counters, state
++    output logic [9:0]  repay_owed, repay_max,
++    output logic [15:0] repay_n,
++    input  logic        repay_st_load,
++    input  logic [31:0] repay_st_in,
++    output logic [31:0] repay_st_out,
++
+     input  logic        state_start, state_resume,
+     output logic        state_held, state_busy, state_fault,
+     input  logic [3:0]  state_index,
+@@ -46,8 +54,6 @@ module toaplan_main_bus (
+     localparam logic [1:0] ROM_ACK_AT = 2'd2;  // clocks after the cycle starts that a ROM read's DTACK may assert
+     logic phi1, phi2;
+     wire hold_phases;
+-    assign phi1 = phi1_en && !hold_phases;
+-    assign phi2 = phi2_en && !hold_phases;
+ 
+     wire as_n, uds_n, lds_n, rw_n;
+     wire [2:0] fc;
+@@ -121,6 +127,13 @@ module toaplan_main_bus (
+     wire read_ack = cpu_active && (state==ACK || (state==ROM && rom_ack));
+     wire write_ack = !state_owns_bus && !as_n && !rw_n && !iack && !cpu_addr[23];
+     wire dtack_n = rst || !((read_ack || write_ack) && gp_ok);
++
++    // the CPU's phases: the schedule's, plus repay phases for the waits beyond the board's
++    t2_cpu_repay repay (.clk(clk), .rst(rst), .run(!hold_phases), .sched(phi1_en || phi2_en), .sched_phi2(phi2_en),
++        .sched_next(phase_next), .as_n(as_n), .strobe_n({uds_n, lds_n}), .iack(iack),
++        .dtack_n(state_owns_bus ? state_dtack_n : dtack_n), .board_waits(cpu_gp ? gp_n : 2'd0), .phi1(phi1), .phi2(phi2),
++        .owed(repay_owed), .owed_max(repay_max), .n_repaid(repay_n), .st_load(repay_st_load), .st_in(repay_st_in),
++        .st_out(repay_st_out));
+     assign iack = !rst && !state_owns_bus && !as_n && fc==3'b111 && cpu_addr[23:4]==20'hfffff;
+     assign gp_req_valid = !rst && state==SEND && gp_selected;
+     assign mem_req_valid = !rst && state==SEND && !gp_selected;

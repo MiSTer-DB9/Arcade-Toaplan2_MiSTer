@@ -1,0 +1,104 @@
+--- toaplan_state_file.sv
++++ toaplan_state_file.sv
+@@ -1,10 +1,12 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_state_file.sv lines 1-187, TheJesusFish, GPL-3.0-or-later.
+ // Modified: the header words and their positions from t2_state_pkg (F1), a pass-1 tap with a refusal code per check
+-// (F2), a bound on every wait and a failure exit (F3); see patches/toaplan_state_file_f.patch.
++// (F2), a bound on every wait and a failure exit (F3); see patches/toaplan_state_file_f.patch. A debug-only third
++// pass reading a load back (F4); see patches/toaplan_state_file_f4.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_file #(
+     parameter [28:0] BASE = 29'h07c00000, // 0x3e000000 in byte addresses
+-    parameter integer SLOT_BITS = 19 // log2 of 64-bit words in each slot
++    parameter integer SLOT_BITS = 19, // log2 of 64-bit words in each slot
++    parameter integer READBACK = 0 // F4: 1 reads every word back after a load's last write
+ ) (
+     input  wire clk, reset,
+     input  wire command, save,
+@@ -37,7 +39,10 @@
+     output reg  [7:0] reject_code,
+     // F3: the stream's fault, and the failure exit (fail_live: after the first live write)
+     input  wire stream_fault,
+-    output reg  failed, fail_live
++    output reg  failed, fail_live,
++    // F4: pass 3's compare: the owner's word on capture_word against the slot's
++    output wire rb_check,
++    output wire [63:0] rb_slot
+ );
+     localparam [63:0] SIGNATURE = {t2_state_pkg::SCHEMA, t2_state_pkg::MAGIC};
+     localparam [SLOT_BITS-1:0] FIRST_WORD = SLOT_BITS'(t2_state_pkg::H_PAYLOAD);
+@@ -59,6 +64,7 @@
+     reg [2:0] byte_count;
+     reg [25:0] wait_t;    // F3: clocks in the current wait
+     reg wrote;            // F3: pass 2 has issued a live write
++    reg verifying;        // F4: pass 3 runs
+     wire waiting = phase == READ_WORD || phase == RECEIVE || phase == WRITE_WORD || phase == WRITE_SIGNATURE ||
+                    phase == WRITE_CHECK || phase == PUBLISH || phase == WAIT_HOLD || phase == CAPTURE ||
+                    phase == APPLY_WORD;
+@@ -68,6 +74,8 @@
+     assign chk_valid = phase == RECEIVE && mem_response && !saving && !applying && addr >= FIRST_WORD;
+     assign chk_index = index;
+     assign chk_word = mem_result;
++    assign rb_check = verifying && phase == CAPTURE && capture_valid;
++    assign rb_slot = word_data;
+ 
+     // DDR returns a read on a later cycle and preserves accepted write order.
+     assign busy = phase != IDLE;
+@@ -110,13 +118,15 @@
+             saving <= 0;
+             applying <= 0;
+             wrote <= 0;
++            verifying <= 0;
+             fail_live <= 0;
+             reject_code <= 8'd0;
+-        end else if (timeout || (stream_fault && (phase == CAPTURE || phase == APPLY_WORD))) begin
++        end else if (timeout || (stream_fault && ((phase == CAPTURE && !verifying) || phase == APPLY_WORD))) begin
+             // F3: a wait past its bound or a stream fault ends the attempt; nothing is published
+             failed <= 1;
+             fail_live <= wrote;
+             wrote <= 0;
++            verifying <= 0;
+             phase <= IDLE;
+         end else case (phase)
+             IDLE: if (command) begin
+@@ -171,12 +181,23 @@
+                     default: begin
+                         word_data <= mem_result;
+                         byte_count <= 0;
+-                        phase <= applying ? APPLY_WORD : CRC_BYTES;
++                        phase <= verifying ? CAPTURE : applying ? APPLY_WORD : CRC_BYTES;
+                     end
+                 endcase
+             end
+             WAIT_HOLD: if (held) phase <= saving ? CAPTURE : READ_WORD;
+-            CAPTURE: if (capture_valid) begin
++            CAPTURE: if (capture_valid && verifying) begin
++                // F4: the compare is outside (rb_check); the next word, or done after the last
++                if (index == words - 1'd1) begin
++                    done <= 1;
++                    verifying <= 0;
++                    phase <= IDLE;
++                end else begin
++                    index <= index + 1'd1;
++                    addr <= addr + 1'd1;
++                    phase <= READ_WORD;
++                end
++            end else if (capture_valid) begin
+                 word_data <= capture_word;
+                 byte_count <= 0;
+                 phase <= WRITE_WORD;
+@@ -214,7 +235,13 @@
+             end
+             APPLY_WORD: if (restore_ready) begin
+                 wrote <= 1;
+-                if (index == words - 1'd1) begin
++                if (index == words - 1'd1 && READBACK != 0) begin
++                    // F4: pass 3 reads every word back before done releases the board
++                    verifying <= 1;
++                    index <= 0;
++                    addr <= FIRST_WORD;
++                    phase <= READ_WORD;
++                end else if (index == words - 1'd1) begin
+                     done <= 1;
+                     phase <= IDLE;
+                 end else begin

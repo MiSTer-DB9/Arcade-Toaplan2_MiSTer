@@ -1,0 +1,50 @@
+--- fx68k.sv	2026-12-11 07:00:22.708709300 -0600
++++ fx68k.sv	2026-12-11 07:04:01.162266400 -0600
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ // From ijor/fx68k 0602ee4 fx68k.sv lines 1-2707, Jorge Cwik, GPL-3.0.
+-// Modified: bus_start, addr_valid and bus_write outputs, the bus controller's S0, addrOe and write flag (P1); see patches/fx68k_p1.patch.
++// Modified: bus_start, addr_valid and bus_write outputs, the bus controller's S0, addrOe and write flag (P1); see patches/fx68k_p1.patch; the save-state outputs (P2: ToaplanV25 c31e826's state block, l.416-433 of its vendored copy, and two exports); see patches/fx68k_p2.patch.
+ //
+ // FX68K
+ //
+@@ -165,7 +165,13 @@
+ 	output [23:1] eab,
+ 	output bus_start,		// bus cycle in S0
+ 	output addr_valid,		// eab holds this bus cycle's address, S1 to the end
+-	output bus_write		// this bus cycle writes, set at its request before S0
++	output bus_write,		// this bus cycle writes, set at its request before S0
++	output state_irq_entry,	// P2: a level-7 exception's PC-low push starts
++	output state_irq_decide,	// P2: the level-7 decision at an instruction boundary
++	output state_insn_start,	// P2: the next microword is an instruction's first
++	output state_stop_wait,	// P2: STOP in IR or IRD
++	output state_stop_ird,	// P2: STOP is the instruction executing (IRD)
++	output [2:0] state_irq_mask	// P2: the interrupt mask
+ 	);
+ 	
+ 	// wire clock = Clks.clk;
+@@ -424,6 +430,24 @@
+ 	reg updIll;
+ 	reg prevNmi;
+ 	
++	// The decision can overlap the last game write (e.g. CLR.W).
++	// Observe the later PC-low stack write, before its bus cycle starts.
++	logic state_irq7_selected;
++	wire state_irq_stack = enT1 && microAddr==10'h0eb && Nanod.permStart && Nanod.isWrite;
++	always_ff @(posedge Clks.clk) begin
++		if (Clks.extReset || state_irq_stack)
++			state_irq7_selected <= 1'b0;
++		else if (enT1 && nma==ITLX1_NMA)
++			state_irq7_selected <= inl==3'd7;
++	end
++	assign state_irq_entry = state_irq_stack && state_irq7_selected;
++	assign state_stop_wait = Ir==16'h4e72 || Ird==16'h4e72;
++	assign state_stop_ird = Ird==16'h4e72;
++	assign state_irq_mask = pswI;
++	// P2: the decision itself, and an instruction's start (an A1 branch to the opcode's entry)
++	assign state_irq_decide = enT1 && nma==ITLX1_NMA && inl==3'd7;
++	assign state_insn_start = enT1 && !microLatch[1] && microLatch[3:2]==2'd1 && nma==a1;
++	
+ 	wire nmi = (iIpl == 3'b111);
+ 	wire iplStable = (iIpl == rIpl);
+ 	wire iplComp = iIpl > pswI;

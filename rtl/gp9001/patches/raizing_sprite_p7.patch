@@ -1,0 +1,44 @@
+--- a/rtl/gp9001/rz/raizing_sprite.sv
++++ b/rtl/gp9001/rz/raizing_sprite.sv
+@@ -1,6 +1,7 @@
+ // From MiSTer-devel/Arcade-RaizingMD_MiSTer b718fb0 rtl/video/raizing_sprite.sv lines 1-1230, TheJesusFish, GPL-3.0-or-later.
+-// Modified: per-line observation outputs (P5), FIFO storage in registers (P6); see patches/raizing_sprite_p5.patch
+-// and _p6.patch.
++// Modified: per-line observation outputs (P5), FIFO storage in registers (P6), default_nettype and always_ff (P7);
++// see patches/raizing_sprite_p5.patch, _p6.patch and _p7.patch.
++`default_nettype none
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // GP9001 sprite-row producer.
+ 
+@@ -1087,7 +1088,7 @@
+     rzsprite_rom_wires #(.MEM_AW(MEM_AW)) rom_wires (
+         .half_address(half_address),.cache_address(rom_req_addr),.cache_word(rom_rsp_data),.row_word(row_word));
+     // The ROM port has one outstanding request; its reply carries the last request tag.
+-    always @(posedge clk) begin
++    always_ff @(posedge clk) begin
+         if(rst)row_reply_tag<=0;
+         else if(rom_req_valid && rom_req_ready)row_reply_tag<=row_tag;
+     end
+@@ -1113,7 +1114,7 @@
+     // Writes target only the unpublished line bank without clearing its data RAM.
+     (* ramstyle="M10K, no_rw_check" *) logic [14:0] lines [0:1023];
+     logic [14:0] scan_pixel;
+-    always @(posedge clk) begin
++    always_ff @(posedge clk) begin
+         scan_pixel<=lines[{display_bank,h}];
+         if(!rst && phase==RENDER && !expired && !publish && sample_valid && pix_tag==line_tag)
+             lines[{!display_bank,sample_x}]<=sample_opaque ? {sample_rank,1'b0,sample_index} : 15'd0;
+@@ -1126,7 +1127,7 @@
+         ((phase==ACQUIRE && gp_job_valid) || phase==OFFER || (phase==RENDER && !done_valid));
+     assign obs_skip=!rst && start_edge && !drain && !idle;
+     assign obs_done=!rst && phase==RENDER && done_valid && good_done;
+-    always @(posedge clk) begin
++    always_ff @(posedge clk) begin
+         if(rst) begin
+             phase<=WAIT_LINE;was_active<=0;expired<=0;line_complete<=0;display_valid<=0;display_bank<=0;
+             local_fault<=0;deadline_miss<=0;row_skipped<=0;line_tag<=0;job_y<=0;job_gen<=0;
+@@ -1238,3 +1239,4 @@
+     // Cache stream: H0[a], H1[a], H0[a+1], H1[a+1], most-significant byte per halfword first.
+     assign row_word={cache_word[23:16],cache_word[7:0],cache_word[31:24],cache_word[15:8]};
+ endmodule
++`default_nettype wire

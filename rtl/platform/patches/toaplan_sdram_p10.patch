@@ -1,0 +1,36 @@
+diff --git a/rtl/platform/toaplan_sdram.sv b/rtl/platform/toaplan_sdram.sv
+index e707ed6..494ea57 100644
+--- a/rtl/platform/toaplan_sdram.sv
++++ b/rtl/platform/toaplan_sdram.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_sdram.sv lines 1-124, TheJesusFish, GPL-3.0-or-later.
+-// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9).
++// Modified: preload_read/preload_q reach i_PRELOAD_RD/o_PRELOAD_DO; three 64-bit graphics lanes on slots 4, 5 and 6; a direct four-word slot 0 (P9); the refresh frame-locked by frame_sync (P10).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_sdram #(
+     parameter int INIT_PAUSE=20000,
+@@ -9,6 +9,7 @@
+     parameter int FETCH_DIRECT=0             // 1: slot 0 is a four-word line for t2_prog_fetch, no program cache
+ ) (
+     input  logic                 clk, rst, run, has_oki,
++    input  logic                 frame_sync,        // P10: the raster's frame start (tied 0: the upstream refresh)
+     input  logic                 preload, preload_write,
+     input  logic [25:0]          preload_addr,
+     input  logic [15:0]          preload_data,
+@@ -44,12 +45,12 @@
+ );
+     import toaplan_rom_pkg::*;
+     localparam int S0_DW = (FETCH_DIRECT != 0) ? 64 : 16*CPU_WORDS;
+-    // Independent of the raster and its reset: one refresh per chip each
+-    // 500 clocks (6.17 us at 81 MHz), including during long downloads.
++    // One refresh per chip each 500 clocks (6.17 us at 81 MHz), including during long downloads.
++    // P10: frame_sync restarts the count and adds a refresh, unless one began in the last 48 clocks.
+     logic [8:0] refresh_count;
+-    wire refresh = refresh_count==9'd499;
++    wire refresh = refresh_count==9'd499 || (frame_sync && refresh_count>=9'd48);
+     always_ff @(posedge clk) begin
+-        if (rst || !initialized || refresh) refresh_count <= 9'd0;
++        if (rst || !initialized || refresh || frame_sync) refresh_count <= 9'd0;
+         else refresh_count <= refresh_count+9'd1;
+     end
+     wire io_reset = rst || !run || !initialized || preload;

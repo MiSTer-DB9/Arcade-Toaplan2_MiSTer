@@ -1,0 +1,58 @@
+--- toaplan_state_file.sv
++++ toaplan_state_file.sv
+@@ -2,7 +2,8 @@
+ // Modified: the header words and their positions from t2_state_pkg (F1), a pass-1 tap with a refusal code per check
+ // (F2), a bound on every wait and a failure exit (F3); see patches/toaplan_state_file_f.patch. A debug-only third
+ // pass reading a load back (F4); see patches/toaplan_state_file_f4.patch. The wait timer cleared at every hand-over (F5);
+-// see patches/toaplan_state_file_f5.patch.
++// see patches/toaplan_state_file_f5.patch. A save clears the slot's size before its first data write (F6); see
++// patches/toaplan_state_file_f6.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ module toaplan_state_file #(
+     parameter [28:0] BASE = 29'h07c00000, // 0x3e000000 in byte addresses
+@@ -54,7 +55,7 @@ module toaplan_state_file #(
+     typedef enum logic [3:0] {
+         IDLE, READ_WORD, RECEIVE, WAIT_HOLD, CAPTURE, WRITE_WORD,
+         CRC_BYTES, APPLY_WORD, WRITE_SIGNATURE, WRITE_CHECK,
+-        PUBLISH
++        PUBLISH, CLEAR_SIZE
+     } phase_t;
+     phase_t phase;
+     reg saving, applying;
+@@ -68,7 +69,7 @@ module toaplan_state_file #(
+     reg verifying;        // F4: pass 3 runs
+     wire waiting = phase == READ_WORD || phase == RECEIVE || phase == WRITE_WORD || phase == WRITE_SIGNATURE ||
+                    phase == WRITE_CHECK || phase == PUBLISH || phase == WAIT_HOLD || phase == CAPTURE ||
+-                   phase == APPLY_WORD;
++                   phase == APPLY_WORD || phase == CLEAR_SIZE;
+     wire [25:0] bound = (phase == WAIT_HOLD || phase == CAPTURE || phase == APPLY_WORD) ? 26'h3FFFFFF :
+                         26'(t2_state_pkg::DDR_BOUND);   // F3: the stream's waits behind the transport's own bounds
+     wire timeout = waiting && wait_t == bound;
+@@ -87,11 +88,13 @@ module toaplan_state_file #(
+     assign restore_valid = phase == APPLY_WORD;
+     assign restore_word = word_data;
+     assign mem_write = phase == WRITE_WORD || phase == WRITE_SIGNATURE ||
+-                       phase == WRITE_CHECK || phase == PUBLISH;
++                       phase == WRITE_CHECK || phase == PUBLISH || phase == CLEAR_SIZE;
+     assign mem_request = mem_write || phase == READ_WORD;
+-    assign mem_addr = slot_base | {{(29-SLOT_BITS){1'b0}},addr};
++    assign mem_addr = slot_base | {{(29-SLOT_BITS){1'b0}}, phase == CLEAR_SIZE ? W_CONTROL : addr};
+     wire [31:0] size32 = (32'(words) + 32'd2) << 1;
+-    assign mem_data = (phase == PUBLISH) ? {size32,marker} :
++    // F6: the old count with size 0, so the host never copies a half-written slot
++    assign mem_data = (phase == CLEAR_SIZE) ? {32'd0,marker - 32'd1} :
++                      (phase == PUBLISH) ? {size32,marker} :
+                       (phase == WRITE_SIGNATURE) ? SIGNATURE :
+                       (phase == WRITE_CHECK) ? {id,~crc} : word_data;
+ 
+@@ -202,8 +205,9 @@ module toaplan_state_file #(
+             end else if (capture_valid) begin
+                 word_data <= capture_word;
+                 byte_count <= 0;
+-                phase <= WRITE_WORD;
++                phase <= index == 0 ? CLEAR_SIZE : WRITE_WORD;
+             end
++            CLEAR_SIZE: if (mem_ready) phase <= WRITE_WORD;
+             WRITE_WORD: if (mem_ready) phase <= CRC_BYTES;
+             CRC_BYTES: begin
+                 crc <= crc_next;

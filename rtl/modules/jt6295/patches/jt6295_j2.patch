@@ -1,0 +1,178 @@
+diff --git a/rtl/modules/jt6295/hdl/jt6295.v b/rtl/modules/jt6295/hdl/jt6295.v
+index 62cd250..874d8dc 100644
+--- a/rtl/modules/jt6295/hdl/jt6295.v
++++ b/rtl/modules/jt6295/hdl/jt6295.v
+@@ -43,6 +43,7 @@ parameter INTERPOL=0; // 0 = no interpolator
+                       //     an antialising filter after JT6295
+ parameter SAMPLE=0;   // 0 = output 48 kHz at sample pin
+                       // 1 = output actual sample rate (set by SS pin and internal interpolator)
++parameter RST_ALL=1;  // 1 = reset clears every register
+ 
+ wire        cen_sr;  // sampling rate
+ wire        cen_sr4, cen_sr4b; // 4x sampling rate
+@@ -64,7 +65,8 @@ wire signed [11:0] pipe_snd;
+ assign dout   = { 4'hf, busy | start };
+ assign sample = SAMPLE==0 ? cen_48k : cen_eff;
+ 
+-jt6295_timing u_timing(
++jt6295_timing #(.RST_ALL(RST_ALL)) u_timing(
++    .rst        ( rst       ),
+     .clk        ( clk       ),
+     .cen        ( cen       ),
+     .ss         ( ss        ),
+@@ -77,7 +79,7 @@ jt6295_timing u_timing(
+ 
+ // ROM interface
+ 
+-jt6295_rom u_rom(
++jt6295_rom #(.RST_ALL(RST_ALL)) u_rom(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen4       ( cen_sr4       ),
+@@ -98,7 +100,7 @@ jt6295_rom u_rom(
+ 
+ // CPU interface
+ 
+-jt6295_ctrl u_ctrl(
++jt6295_ctrl #(.RST_ALL(RST_ALL)) u_ctrl(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen1       ( cen_sr        ),
+@@ -123,7 +125,7 @@ jt6295_ctrl u_ctrl(
+     .zero       ( zero          )
+ );
+ 
+-jt6295_serial u_serial(
++jt6295_serial #(.RST_ALL(RST_ALL)) u_serial(
+     .rst        ( rst           ),
+     .clk        ( clk           ),
+     .cen        ( cen_sr        ),
+diff --git a/rtl/modules/jt6295/hdl/jt6295_ctrl.v b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+index 76b8f91..5617b85 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_ctrl.v
++++ b/rtl/modules/jt6295/hdl/jt6295_ctrl.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_ctrl(
++module jt6295_ctrl #(parameter RST_ALL=1)(
+     input                  rst,
+     input                  clk,
+     input                  cen4,
+@@ -55,6 +55,7 @@ reg       cmd;
+ 
+ always @(posedge clk) begin
+     last_wrn <= wrn;
++    if( rst && RST_ALL ) last_wrn <= 1'b1;
+ end
+ 
+ reg stop_clr;
+@@ -129,6 +130,11 @@ always @(posedge clk) begin
+         start      <= 0;
+         push       <= 0;
+         addr_lsb   <= 0;
++        if( RST_ALL ) begin
++            wrom      <= 0;
++            new_start <= 0;
++            new_stop  <= 0;
++        end
+     end else begin
+         if( st!=7 ) begin
+             wrom <= 0;
+diff --git a/rtl/modules/jt6295/hdl/jt6295_rom.v b/rtl/modules/jt6295/hdl/jt6295_rom.v
+index cd16843..908ba5d 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_rom.v
++++ b/rtl/modules/jt6295/hdl/jt6295_rom.v
+@@ -28,7 +28,7 @@
+ // The other 6 regions are used for control data. Ok signals are generated
+ // and use to gate the progress of the control state machine
+ 
+-module jt6295_rom(
++module jt6295_rom #(parameter RST_ALL=1)(
+     input             rst,
+     input             clk,
+     input             cen4,
+@@ -53,6 +53,7 @@ reg [1:0] wait2;
+ always @(posedge clk) begin
+     if(cen4 ) st <= 8'h80;
+     else if(cen32) st <= { st[6:0], st[7] };
++    if( rst && RST_ALL ) st <= 8'h80;
+ end
+ 
+ wire new_addr = rom_addr != ctrl_addr;
+@@ -79,6 +80,13 @@ always @(posedge clk) begin
+                 wait2 <= {wait2[0],1'b1};
+         end
+     endcase
++    if( rst && RST_ALL ) begin
++        rom_addr   <= 0;
++        adpcm_dout <= 0;
++        ctrl_dout  <= 0;
++        ctrl_ok    <= 0;
++        wait2      <= 0;
++    end
+ end
+ 
+ endmodule
+diff --git a/rtl/modules/jt6295/hdl/jt6295_serial.v b/rtl/modules/jt6295/hdl/jt6295_serial.v
+index 8f4caa3..809636e 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_serial.v
++++ b/rtl/modules/jt6295/hdl/jt6295_serial.v
+@@ -19,7 +19,7 @@
+     Version: 1.0
+     Date: 6-1-2020 */
+ 
+-module jt6295_serial(
++module jt6295_serial #(parameter RST_ALL=1)(
+     input               rst,
+     input               clk,
+     input               cen,
+@@ -77,6 +77,7 @@ reg [17:0] cnt0, cnt1, cnt2, cnt3;
+ always @(posedge clk, posedge rst ) begin
+     if( rst ) begin
+         busy <= 4'd0;
++        if( RST_ALL ) ack <= 4'd0;
+     end else begin
+         case( ch )
+             4'b0001: busy[0] <= busy_in;
+diff --git a/rtl/modules/jt6295/hdl/jt6295_timing.v b/rtl/modules/jt6295/hdl/jt6295_timing.v
+index 13817a9..ac95599 100644
+--- a/rtl/modules/jt6295/hdl/jt6295_timing.v
++++ b/rtl/modules/jt6295/hdl/jt6295_timing.v
+@@ -23,7 +23,8 @@
+ // SS low  = divides by 164 (25.6 and 6.5kHz)
+ // SS high = divides by 132 (32   and 8  kHz)
+ 
+-module jt6295_timing(
++module jt6295_timing #(parameter RST_ALL=1)(
++    input       rst,
+     input       clk,
+     input       cen,
+     input       ss,
+@@ -46,6 +47,10 @@ wire       over48 = cnt48>=D48;
+ always @(posedge clk) begin
+     if(cen) cnt48 <= over48 ? cnt48-(D48-N48) : cnt48+N48;
+     cen_48k <= over48 && cen;
++    if( rst && RST_ALL ) begin
++        cnt48   <= 0;
++        cen_48k <= 0;
++    end
+ end
+ 
+ always @(posedge clk) begin
+@@ -62,6 +67,14 @@ always @(posedge clk) begin
+         cen_sr4b<= !cnt[5] && cnt[2:0] == 3'b100 && base == 3'd0;
+         cen_sr  <= {cnt,base} == 9'd0;
+     end
++    if( rst && RST_ALL ) begin
++        base     <= 0;
++        cnt      <= 0;
++        cen_sr4  <= 0;
++        cen_sr4b <= 0;
++        cen_sr   <= 0;
++        cen_sr32 <= 0;
++    end
+ end
+ 
+ endmodule

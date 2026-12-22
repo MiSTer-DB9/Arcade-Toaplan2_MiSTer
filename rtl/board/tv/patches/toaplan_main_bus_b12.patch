@@ -1,0 +1,31 @@
+diff --git a/rtl/board/tv/toaplan_main_bus.sv b/rtl/board/tv/toaplan_main_bus.sv
+index a8d12e3..2da16f2 100644
+--- a/rtl/board/tv/toaplan_main_bus.sv
++++ b/rtl/board/tv/toaplan_main_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_main_bus.sv lines 1-196, TheJesusFish, GPL-3.0-or-later.
+-// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch); the recorder's probe exports, upstream's probe plus the phases (B11; patches/toaplan_main_bus_b11.patch).
++// Modified: phases from t2_clocken, the GP9001 select from gp_base, the fixed service branches, DTACK at the board's time (program-ROM reads from t2_prog_fetch, writes from AS), GP9001 waits and this core's fx68k (B1-B5, B8; see patches/toaplan_main_bus_b.patch); the repay of waits beyond the board's through t2_cpu_repay (B9; patches/toaplan_main_bus_b9.patch); a late DTACK withholds the sampling phi2 instead of adding wait states (B10; patches/toaplan_main_bus_b10.patch); the recorder's probe exports, upstream's probe plus the phases (B11; patches/toaplan_main_bus_b11.patch); a responder's data taken again while DTACK is asserted, for a read that follows the RAM up to the CPU's capture without moving DTACK (B12; patches/toaplan_main_bus_b12.patch).
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // One outstanding transfer. Both responders must share the synchronous reset.
+ module toaplan_main_bus (
+@@ -28,6 +28,7 @@ module toaplan_main_bus (
+     input  logic        mem_rsp_valid,
+     output logic        mem_rsp_ready,
+     input  logic [15:0] mem_rsp_data,
++    input  logic        mem_rsp_late,          // B12: the responder's data is still moving after its reply
+ 
+     // fx68k's bus: to t2_prog_fetch and to the board-timed selects; the program word back
+     output logic        cpu_bus_start, cpu_addr_valid, cpu_bus_write, cpu_rw_n, cpu_as_n, cpu_uds_n, cpu_lds_n,
+@@ -177,7 +178,10 @@ module toaplan_main_bus (
+                     cpu_din <= gp_selected ? gp_rsp_data : mem_rsp_data;
+                     state <= ACK;
+                 end
+-                ACK: if (!cpu_active) state <= IDLE;
++                ACK: begin
++                    if (mem_rsp_late && !gp_selected) cpu_din <= mem_rsp_data;   // B12: the late data, DTACK unchanged
++                    if (!cpu_active) state <= IDLE;
++                end
+                 ROM: if (!cpu_active) state <= IDLE;
+                 default: state <= IDLE;
+             endcase

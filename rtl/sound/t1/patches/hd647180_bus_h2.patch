@@ -1,0 +1,30 @@
+diff --git a/rtl/sound/t1/hd647180_bus.sv b/rtl/sound/t1/hd647180_bus.sv
+index 3b35b2e..6b923ad 100644
+--- a/rtl/sound/t1/hd647180_bus.sv
++++ b/rtl/sound/t1/hd647180_bus.sv
+@@ -1,5 +1,5 @@
+ // From TheJesusFish/Arcade-Toaplan1_MiSTer ba9ce36 rtl/hd647180_bus.sv lines 1-82, TheJesusFish, GPL-3.0 (repository LICENSE).
+-// Modified: patch H1 (one T80 enable; cycle starts from raizing_z80's registered strobes); see patches/.
++// Modified: patches H1 (one T80 enable; cycle starts from raizing_z80's registered strobes) and H2 (DCNTL/RCR from the internal I/O decode's write); see patches/.
+ // hd647180_bus.sv : the HD647180X wait-state generator and refresh controller around the T80 in HD64180 states (boards 5/6).
+ // Hitachi U94 HD647180X manual: section 4 (DCNTL; table 4-2: memory MWI, external I/O IWI+1, on-chip I/O 0, INT0 acknowledge
+ // 2/4/5/6 waits; reset MWI = IWI = 11), section 9 (RCR; a refresh cycle every 10/20/40/80 states, 2 or 3 states long; reset
+@@ -18,6 +18,7 @@ module hd647180_bus (
+     input  wire        wr_n,
+     input  wire [15:0] a,
+     input  wire  [7:0] dout,
++    input  wire        int_wr,      // an internal I/O write (A15-A8 = 0, A7 = ICR IOA7) from the wrapper's decode
+     input  wire        mce,         // T80 Z_MCE: the current state ends a machine cycle
+     output wire        cen_t80,     // T80 CEN_p: cen_p, held through a refresh cycle
+     output wire        wait_n,      // memory, I/O and INT0 acknowledge waits
+@@ -60,8 +61,8 @@ always @(posedge clk) begin
+     end else if ( st_we ) begin
+         { mwi, iwi, refe, refw, cyc, pend } <= st_d[15:7]; tmr <= stt; hold <= 2'd0; wcnt <= 3'd0; wreg <= 1'b1;
+     end else begin
+-        if ( !iorq_n && !wr_n && a == 16'h0032 ) { mwi, iwi } <= dout[7:4];
+-        if ( !iorq_n && !wr_n && a == 16'h0036 ) { refe, refw, cyc } <= { dout[7:6], dout[1:0] };
++        if ( int_wr && a[6:0] == 7'h32 ) { mwi, iwi } <= dout[7:4];
++        if ( int_wr && a[6:0] == 7'h36 ) { refe, refw, cyc } <= { dout[7:6], dout[1:0] };
+         if ( !refe ) begin
+             tmr <= 7'd0; pend <= 1'b0;   // refresh controller disabled
+         end else if ( step ) begin

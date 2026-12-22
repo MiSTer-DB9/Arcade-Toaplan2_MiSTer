@@ -1,0 +1,24 @@
+--- toaplan_state_ddr.sv
++++ toaplan_state_ddr.sv
+@@ -1,11 +1,12 @@
+ // From TheJesusFish/Arcade-ToaplanV25_MiSTer c31e826 rtl/toaplanv25/toaplan_state_ddr.sv lines 1-79, TheJesusFish, GPL-3.0-or-later.
+-// Unmodified.
++// Modified: the overflow flag cleared at each frame's end, a set winning (D1); see patches/toaplan_state_ddr_d1.patch.
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Both clients and the MiSTer DDR port use the 81 MHz system/video clock.
+ module toaplan_state_ddr #(
+     parameter integer VIDEO_BITS=3
+ ) (
+     input  logic        clk, reset,
++    input  logic        frame_end,      // D1: one clock at the rotator's frame end
+     input  logic        video_write,
+     input  logic [28:0] video_addr,
+     input  logic [63:0] video_data,
+@@ -61,6 +62,7 @@ module toaplan_state_ddr #(
+                 tail <= tail+1'b1;
+             end
+             if (need_queue && !push) video_overflow <= 1;
++            else if (frame_end) video_overflow <= 0;   // D1: a damaged frame stays unpublished, not every later one
+         end
+ 
+         slot_response <= 0;
